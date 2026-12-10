@@ -446,3 +446,9 @@ input[type="checkbox"] { accent-color: var(--blue-strong); width: 15px; height: 
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: .01ms !important; transition-duration: .01ms !important; }
 }
+.jev-review-hint { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; color: var(--muted); font-size: .84rem; line-height: 1.45; }
+.jev-review-hint.is-recommended { color: var(--text); }
+.jev-cost-table { width: 100%; border-collapse: collapse; font-size: .86rem; font-variant-numeric: tabular-nums; }
+.jev-cost-table th, .jev-cost-table td { padding: 6px 8px; border-bottom: 1px solid var(--line); text-align: right; }
+.jev-cost-table th[scope="row"], .jev-cost-table thead th:first-child { text-align: left; font-weight: 500; }
+.jev-cost-table thead th { color: var(--muted); font-weight: 500; }

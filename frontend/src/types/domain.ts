@@ -1,6 +1,7 @@
 export const routes = ['ACCEPT', 'CORRECTION', 'MANUAL'] as const
 export const binaryRoutes = ['AI_ASSISTED', 'MANUAL'] as const
 export type Route = typeof routes[number] | typeof binaryRoutes[number]
+export type BinaryRoute = typeof binaryRoutes[number]
 export const levels = ['EASY', 'MEDIUM', 'HARD'] as const
 export type Level = typeof levels[number]
 export const operations = ['add', 'delete', 'resize', 'relabel'] as const
@@ -21,7 +22,7 @@ export type ImageResult = {
   predictions: Box[]; groundTruth?: Box[]
   errors?: { box: Box; kind: ErrorKind }[]; proxy?: { operations: Operations; correction: number; manual: number; route: Route }
   reasonCodes: string[]; explanation: string
-  uncertainty: string; jev: { triggered: boolean; reason: string; before?: Estimate }
+  uncertainty: string; jev: { triggered: boolean; reason: string; before?: Estimate; recommended?: boolean; recommendationReason?: string | null }
   trace: { step: string; state: 'Completed' | 'Processing' | 'Skipped' | 'Failed'; detail?: string }[]
   cvat: Cvat
 }

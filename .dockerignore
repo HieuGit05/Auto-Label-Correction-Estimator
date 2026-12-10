@@ -1,0 +1,20 @@
+# Only the source, configs, frontend source and the demo bundle go into the image.
+**
+!pyproject.toml
+!README.md
+!LICENSE
+!configs/**
+!src/**
+!frontend/package.json
+!frontend/package-lock.json
+!frontend/index.html
+!frontend/tsconfig.json
+!frontend/vite.config.ts
+!frontend/src/**
+!frontend/public/**
+!dist/demo-bundle/**
+!tests/fixtures/bdd/**
+**/__pycache__
+**/*.pyc
+.env
+**/.env

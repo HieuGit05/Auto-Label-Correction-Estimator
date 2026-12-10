@@ -15,3 +15,21 @@ image_maximum_side: 1568           # API limit: each side 280..1568 px
 image_jpeg_quality: 90
 question_template_version: v1
 pilot_image_count: 100             # try 50-100 images before the representative subset (§11.2)
+
+# V3 second opinion (web reviews and `python -m alce.evaluation.jev_v3`). Jev never changes the
+# V3 route: it estimates operation counts, which go through the same cost formula as LightGBM.
+v3:
+  question_template_version: v3    # count buckets per operation + assisted/manual choice
+  include_base_scores: false       # no LightGBM numbers in the request: independent opinion
+  image_maximum_side: 1280         # ~2/3 of the tokens of 1568 px; compare with jev_v3 --image-side
+  maximum_retries: 0               # interactive calls fail fast; the batch command retries
+  # Ask Jev only where the LightGBM cost comparison is close. Chosen on estimator_val
+  # (2026-12-10): |delta| <= 15 s flags 134 of 3,972 images (3.4%) and holds 10 of the 15
+  # images where drawing from scratch was cheaper but the model chose AI_ASSISTED.
+  # Counted with the V3 CQR interval of models/policy/binary_v3.json (as served); an interval
+  # containing 0 only happens inside |delta| <= 15 s here, so it adds no images.
+  recommend_when_cost_difference_within_seconds: 15.0
+  recommend_when_interval_contains_zero: true
+  # Public deployment (`alce serve --public`): calls cost money, so they are capped.
+  public_daily_call_limit: 40
+  public_calls_per_client_per_hour: 5

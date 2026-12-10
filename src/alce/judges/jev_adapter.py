@@ -23,10 +23,12 @@ from PIL import Image
 from alce.judges.cache import JudgmentCache, request_hash
 from alce.judges.overlay import encode_jpeg_base64, render_overlay
 from alce.judges.questions import (
-    JUDGMENT_FIELDS,
+    QUESTION_TEMPLATE_VERSION,
     box_summary,
     build_request_body,
-    normalize_answers,
+    judgment_fields_for,
+    normalize_for,
+    required_judgment_fields,
     template_hash,
 )
 
@@ -50,14 +52,28 @@ class JevSettings:
     image_maximum_side: int
     image_jpeg_quality: int
     many_missing_threshold: int
+    question_template_version: str = QUESTION_TEMPLATE_VERSION
 
     @classmethod
-    def from_configuration(cls) -> JevSettings:
+    def from_configuration(cls, section: str | None = None) -> JevSettings:
+        """Settings of configs/jev.yaml; `section` (e.g. "v3") overrides the top-level keys."""
         from alce.configuration import load_configuration
 
-        values = load_configuration("jev")
+        values = dict(load_configuration("jev"))
+        if section is not None:
+            values.update(
+                {
+                    key: value
+                    for key, value in values[section].items()
+                    if key in cls.__dataclass_fields__
+                }
+            )
         many_missing = load_configuration("matching")["many_missing_threshold"]
-        names = [name for name in cls.__dataclass_fields__ if name != "many_missing_threshold"]
+        names = [
+            name
+            for name in cls.__dataclass_fields__
+            if name != "many_missing_threshold" and name in values
+        ]
         return cls(**{name: values[name] for name in names}, many_missing_threshold=many_missing)
 
 
@@ -143,12 +159,28 @@ class JevClient:
         return request_hash(
             image_sha256,
             boxes,
-            template_hash(settings.many_missing_threshold, settings.send_image),
+            template_hash(
+                settings.many_missing_threshold,
+                settings.send_image,
+                settings.question_template_version,
+            ),
             settings.model,
             settings.send_image,
             settings.include_base_scores,
             base_scores,
         )
+
+    def stored_answer(self, key: str) -> dict | None:
+        """A cached successful answer, or None. Answers missing a required field (cached
+        before that check existed) do not count, so the image is asked again."""
+        cached = self.cache.get(key)
+        if cached is None:
+            return None
+        required = required_judgment_fields(self.settings.question_template_version)
+        judgments = cached.get("normalized_judgments") or {}
+        if any(judgments.get(field) is None for field in required):
+            return None
+        return cached
 
     def evaluate(
         self,
@@ -164,7 +196,7 @@ class JevClient:
         boxes = box_summary(boxes_xyxy, class_ids, confidences)
         sent_scores = base_scores if settings.include_base_scores else None
         key = self.judgment_key(image_sha256, boxes, sent_scores)
-        cached = self.cache.get(key)
+        cached = self.stored_answer(key)
         if cached is not None:
             result = {**cached, "image_id": image_id, "from_cache": True}
             if cached["image_id"] != image_id:
@@ -183,6 +215,7 @@ class JevClient:
             image_base64,
             base_scores=sent_scores,
             image_size=image_size,
+            template_version=settings.question_template_version,
         )
         status, response, latency = self._post(body, with_image=image_base64 is not None)
         record = {
@@ -195,16 +228,23 @@ class JevClient:
             "token_usage": (response or {}).get("usage"),
             "send_image": settings.send_image,
             "include_base_scores": settings.include_base_scores,
+            "question_template_version": settings.question_template_version,
         }
+        fields = judgment_fields_for(settings.question_template_version)
         try:
-            judgments = normalize_answers((response or {}).get("answers"))
+            judgments = normalize_for(
+                settings.question_template_version, (response or {}).get("answers")
+            )
         except ValueError:
             record["status"] = "error:invalid_answers"
-            judgments = dict.fromkeys(JUDGMENT_FIELDS)
+            judgments = dict.fromkeys(fields)
         if record["status"] == "ok" and all(value is None for value in judgments.values()):
             record["status"] = "error:empty_answers"
+        required = required_judgment_fields(settings.question_template_version)
+        if record["status"] == "ok" and any(judgments.get(field) is None for field in required):
+            record["status"] = "error:incomplete_answers"
         record["normalized_judgments"] = (
-            judgments if record["status"] == "ok" else dict.fromkeys(JUDGMENT_FIELDS)
+            judgments if record["status"] == "ok" else dict.fromkeys(fields)
         )
         self.cache.append(record)
         return {**record, "from_cache": False}

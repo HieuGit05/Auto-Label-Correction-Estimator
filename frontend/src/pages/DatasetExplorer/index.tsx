@@ -16,7 +16,7 @@ function datasetCsv(items: ImageResult[], mode: string) {
   csvDownload('alce-dataset-' + mode + '.csv', [
     ['data_mode', 'image_id', 'difficulty', 'level', 'quality', 'effort', 'correction_sim_s', 'manual_sim_s', 'expected_savings_fraction', 'decision', 'jev', 'cvat'],
     ...items.map(image => [mode, image.id, image.difficulty, image.level, image.estimate.quality, image.effort,
-      image.estimate.correction, image.estimate.manual, savings(image.estimate.correction, image.estimate.manual), image.estimate.route, image.jev.triggered ? 'Triggered' : 'Skipped', image.cvat.status]),
+      image.estimate.correction, image.estimate.manual, savings(image.estimate.correction, image.estimate.manual), image.estimate.route, image.jev.recommended ? 'Recommended' : image.jev.triggered ? 'Triggered' : 'Skipped', image.cvat.status]),
   ])
 }
 const csvKeys = ['id', 'difficulty', 'quality', 'effort', 'correction', 'manual', 'savings', 'route']
@@ -85,7 +85,7 @@ export default function DatasetExplorer() {
     { id: 'correction', header: 'AI hỗ trợ', cell: ({ row }) => money(row.original.estimate.correction) },
     { id: 'manual', header: 'Gán từ đầu', cell: ({ row }) => money(row.original.estimate.manual) },
     { id: 'savings', header: 'Tiết kiệm', cell: ({ row }) => percent(savings(row.original.estimate.correction, row.original.estimate.manual)) },
-    { id: 'route', header: 'Quyết định', cell: ({ row }) => <Badge tone={row.original.estimate.route}>{routeLabel[row.original.estimate.route]}</Badge> },
+    { id: 'route', header: 'Quyết định', cell: ({ row }) => <><Badge tone={row.original.estimate.route}>{routeLabel[row.original.estimate.route]}</Badge>{row.original.jev.recommended && <> <Badge tone="purple">Nên hỏi Jev</Badge></>}</> },
     { id: 'source', header: 'Nguồn', cell: ({ row }) => row.original.source === 'upload' ? 'Ảnh tải lên' : 'BDD100K' },
     { id: 'cvat', header: 'CVAT', cell: ({ row }) => row.original.cvat.status === 'SYNCED' ? 'Đã đồng bộ' : 'Chưa đồng bộ' },
   ]
@@ -107,6 +107,7 @@ export default function DatasetExplorer() {
       {advanced && <div className="advanced-filters">
         {select('weather', 'Thời tiết', query.data?.options.weather ?? [])}{select('time', 'Thời điểm', query.data?.options.time ?? [])}{select('scene', 'Bối cảnh', query.data?.options.scene ?? [])}
         {select('level', 'Độ khó', levels, levels.map(level => levelLabel[level]))}{select('cvat', 'Trạng thái CVAT', ['NOT_SYNCED', 'SYNCED'], ['Chưa chuyển', 'Đã chuyển'])}
+        {select('jev', 'Jev', ['Recommended'], ['Nên hỏi Jev (chi phí sát nhau)'])}
         <div className="filter-range">{(['qualityMin', 'qualityMax', 'effortMin', 'effortMax'] as const).map(key => <label key={key}>{{ qualityMin: 'Chất lượng tối thiểu', qualityMax: 'Chất lượng tối đa', effortMin: 'Công sửa tối thiểu', effortMax: 'Công sửa tối đa' }[key]}<input type="number" min={0} max={1} step={.05} value={filters[key]} onChange={e => update({ [key]: e.target.value })} /></label>)}</div>
       </div>}
     </section>

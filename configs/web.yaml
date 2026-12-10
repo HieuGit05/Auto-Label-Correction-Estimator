@@ -4,3 +4,11 @@ difficulty:
   saturation_box_count: 30
   medium_threshold: 0.33
   hard_threshold: 0.67
+
+# `alce serve --public`: the demo is reachable from other machines (hosting, submission).
+# CVAT handoff and route changes are off, uploads stay unlisted, and work per visitor is capped.
+public:
+  access_code_environment_variable: ALCE_DEMO_ACCESS_CODE   # set it to ask for a password
+  uploads_per_client_per_hour: 30
+  uploads_per_hour_total: 300    # hard cap for the whole server (addresses can change)
+  upload_keep_count: 200          # older visitor uploads are deleted

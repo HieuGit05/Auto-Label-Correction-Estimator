@@ -20,7 +20,9 @@ const apiErrors: Record<string, string> = {
   'Jev authentication failed.': 'TypeSafe không xác thực được khóa API.',
   'Jev access was denied.': 'TypeSafe từ chối quyền truy cập. Hãy kiểm tra quyền dùng Jev và gửi ảnh.',
   'The configured Jev model or endpoint is unavailable.': 'Không tìm thấy mô hình hoặc địa chỉ API Jev đã cấu hình.',
-  'Jev rate limit reached.': 'TypeSafe đang giới hạn số lượt gọi. Hãy thử lại sau.',
+  'Jev rate limit reached.': 'Đã hết lượt gọi Jev trong lúc này. Hãy thử lại sau.',
+  'The daily Jev budget of this demo is used up.': 'Bản demo đã dùng hết lượt gọi Jev của hôm nay.',
+  'Upload limit reached.': 'Bạn đã tải lên quá nhiều ảnh trong một giờ. Hãy thử lại sau.',
   'Jev review timed out.': 'Jev phản hồi quá chậm. Hãy thử lại sau.',
   'Jev did not return a usable review.': 'Chưa nhận được kết quả đánh giá từ Jev. Hãy thử lại.',
   'Review this image with Jev again before applying its route.': 'Hãy đánh giá lại ảnh bằng Jev trước khi áp dụng đề xuất.',
@@ -61,6 +63,7 @@ type Prediction = {
   route: Route; reason: string; jev_called: boolean; jev_status: string
   model_version: string; prelabels: { class_name: string; confidence: number; box_xyxy: Box['xyxy'] }[]
   timings_ms: Record<string, number>; uses_dinov3?: boolean; web_id?: string
+  jev_recommended?: boolean; jev_recommendation_reason?: string | null
   difficulty?: number | null; level?: Level | null
   n_predictions: number; estimated_object_count?: number | null; estimated_gt_count?: number | null
   experiment_version?: string; cost_profile?: string; effort_ratio?: number | null
@@ -120,7 +123,8 @@ async function predict(file: File, health?: Health): Promise<ImageResult> {
     predictions: p.prelabels.map(b => ({ label: b.class_name, confidence: b.confidence, xyxy: b.box_xyxy })),
     reasonCodes: [p.reason], explanation: explain(p.reason, p.route),
     uncertainty: uncertaintyLabels[low == null || high == null ? 'Unavailable' : low <= 0 && high >= 0 ? 'Cost comparison crosses zero' : 'Cost comparison excludes zero'],
-    jev: { triggered: p.jev_called, reason: p.jev_called ? jevStatusLabel(p.jev_status) : 'Quy trình phân tích trực tiếp hiện chưa bật Jev.' },
+    jev: { triggered: p.jev_called, reason: p.jev_called ? jevStatusLabel(p.jev_status) : 'Quy trình phân tích trực tiếp hiện chưa bật Jev.',
+      recommended: p.jev_recommended, recommendationReason: p.jev_recommendation_reason ?? null },
     trace: [{ step: 'Image', state: 'Completed' }, { step: health?.uses_dinov3 ? 'YOLO26s + DINOv3' : 'YOLO26s', state: 'Completed' },
       { step: 'LightGBM', state: 'Completed' }, { step: 'Uncertainty Gate', state: 'Skipped', detail: 'Bước đánh giá bổ sung chỉ dùng trong đánh giá ngoại tuyến.' },
       { step: 'Jev', state: p.jev_called ? 'Completed' : 'Skipped' }, { step: 'Fusion Model', state: 'Skipped' }, { step: 'Decision Engine', state: 'Completed' }],

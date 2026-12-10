@@ -200,3 +200,85 @@ def test_overlay_draws_inverted_boxes_without_failing():
     image = Image.new("RGB", (1280, 720))
     overlay = render_overlay(image, [[120, 50, 100, 90], [10, 10, 40, 40]], [2, 0], 1568)
     assert overlay.size == (1280, 720)
+
+
+V3_ANSWERS = {
+    "count_add": {"type": "choice", "probabilities": {
+        "none": 0.1, "one_or_two": 0.6, "three_to_five": 0.3, "six_or_more": 0.0}},
+    "count_delete": {"type": "choice", "probabilities": {
+        "none": 0.0, "one_or_two": 0.0, "three_to_five": 0.0, "six_or_more": 1.0}},
+    "count_resize": {"type": "choice", "probabilities": {
+        "none": 1.0, "one_or_two": 0.0, "three_to_five": 0.0, "six_or_more": 0.0}},
+    "count_relabel": {"type": "choice", "probabilities": {
+        "none": 0.5, "one_or_two": 0.5, "three_to_five": 0.0, "six_or_more": 0.0}},
+    "route": {"type": "choice", "probabilities": {"assisted": 0.3, "manual": 0.7}},
+}  # fmt: skip
+
+
+def test_v3_template_asks_counts_without_anchoring(tmp_path):
+    from alce.judges.questions import V3_JUDGMENT_FIELDS
+
+    body = json.dumps({"model": "jev-1.14.0", "answers": V3_ANSWERS}).encode()
+    transport = FakeTransport([(200, {}, body)])
+    client = JevClient(
+        settings(question_template_version="v3", include_base_scores=False),
+        JudgmentCache(tmp_path / "cache.jsonl"),
+        transport,
+    )
+    record = evaluate(client)
+    sent = transport.requests[0]["body"]
+    assert set(sent["questions"]) == {
+        "count_add", "count_delete", "count_resize", "count_relabel", "route"
+    }  # fmt: skip
+    assert all(question["type"] == "choice" for question in sent["questions"].values())
+    assert "statistical_estimate" not in sent["state"]
+    judgments = record["normalized_judgments"]
+    assert set(judgments) == set(V3_JUDGMENT_FIELDS)
+    assert judgments["jev_expected_add"] == pytest.approx(0.6 * 1.5 + 0.3 * 4.0)
+    assert judgments["jev_expected_delete"] == pytest.approx(8.0)
+    assert judgments["p_route_manual"] == pytest.approx(0.7)
+    assert record["question_template_version"] == "v3"
+
+
+def test_v3_and_v1_answers_never_share_a_cache_key(tmp_path):
+    cache = JudgmentCache(tmp_path / "cache.jsonl")
+    old = JevClient(settings(), cache)
+    new = JevClient(settings(question_template_version="v3"), cache)
+    assert old.judgment_key("sha", [], None) != new.judgment_key("sha", [], None)
+
+
+def test_v3_incomplete_count_answer_is_missing_not_guessed():
+    from alce.judges.questions import normalize_answers_v3
+
+    partial = {"count_add": {"probabilities": {"none": 1.0}}}
+    judgments = normalize_answers_v3(partial)
+    assert judgments["jev_expected_add"] is None and judgments["p_route_manual"] is None
+    with pytest.raises(ValueError):
+        normalize_answers_v3({"route": {"probabilities": {"assisted": 2, "manual": 0}}})
+
+
+def test_v3_answer_missing_a_count_is_an_error_and_asked_again(tmp_path):
+    partial = {key: value for key, value in V3_ANSWERS.items() if key != "count_resize"}
+    full = json.dumps({"model": "jev-1.14.0", "answers": V3_ANSWERS}).encode()
+    transport = FakeTransport(
+        [(200, {}, json.dumps({"model": "jev-1.14.0", "answers": partial}).encode()),
+         (200, {}, full)]
+    )  # fmt: skip
+    client = JevClient(
+        settings(question_template_version="v3", include_base_scores=False),
+        JudgmentCache(tmp_path / "cache.jsonl"),
+        transport,
+    )
+    first = evaluate(client)
+    assert first["status"] == "error:incomplete_answers"
+    assert all(value is None for value in first["normalized_judgments"].values())
+    second = evaluate(client)
+    assert second["status"] == "ok" and second["from_cache"] is False
+    assert len(transport.requests) == 2
+
+
+def test_v3_settings_override_top_level_keys():
+    values = JevSettings.from_configuration("v3")
+    assert values.question_template_version == "v3"
+    assert values.include_base_scores is False and values.maximum_retries == 0
+    assert JevSettings.from_configuration().question_template_version == "v1"

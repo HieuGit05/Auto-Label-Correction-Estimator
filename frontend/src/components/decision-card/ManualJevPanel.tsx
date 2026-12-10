@@ -1,7 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { CircleAlert, Info as InfoIcon, LoaderCircle, RotateCw, Sparkles } from 'lucide-react'
 import { useWorkspace } from '../../hooks/workspace'
-import { chooseJevRoute, reviewWithJev, type JevReview, type JevSignal } from '../../services/jev'
+import { chooseJevRoute, reviewWithJev, type JevOperation, type JevReview, type JevSignal, type LegacyJevReview, type V3JevReview } from '../../services/jev'
 import { number, percent } from '../../utils/format'
 import { routeLabel } from '../../utils/labels'
 import { routes, type ImageResult } from '../../types/domain'
@@ -31,7 +31,7 @@ export function useJevAccess(): JevAccess {
   }
 }
 
-const signalLabels: [JevSignal, (review: JevReview) => string][] = [
+const signalLabels: [JevSignal, (review: LegacyJevReview) => string][] = [
   ['p_missing', () => 'Nhãn thiếu: có đối tượng chưa được đóng khung'],
   ['p_many_missing', review => 'Thiếu nhiều: từ ' + review.manyMissingThreshold + ' đối tượng trở lên chưa có khung'],
   ['p_delete', () => 'Khung thừa hoặc trùng'],
@@ -71,7 +71,12 @@ export function JevReviewPanel({ image, access }: { image: ImageResult; access: 
   const failed = review.isError && !running
   return <section className="jev-review" aria-label="Đánh giá bằng Jev">
     {!result && <>
-      <p className="jev-review-intro">Jev đánh giá khả năng nhãn AI bị thiếu, thừa hoặc sai.</p>
+      <p className="jev-review-intro">{researchOnly
+        ? 'Jev đếm số khung cần thêm, xóa, chỉnh và đổi loại, rồi tính lại chi phí theo cùng công thức với mô hình.'
+        : 'Jev đánh giá khả năng nhãn AI bị thiếu, thừa hoặc sai.'}</p>
+      {researchOnly && <p className={'jev-review-hint' + (image.jev.recommended ? ' is-recommended' : '')}>{image.jev.recommended
+        ? <><Badge tone="purple">Nên hỏi Jev</Badge> Chi phí hai cách của mô hình đang sát nhau, nên ý kiến thứ hai có ích.</>
+        : 'Mô hình đã khá chắc ở ảnh này. Bạn vẫn có thể hỏi Jev để đối chiếu.'}</p>}
       <p className="jev-review-data"><InfoIcon size={14} aria-hidden="true" />{access.sendsImage
         ? 'Khi bấm nút, ảnh có khung YOLO và thông tin nhãn sẽ được gửi tới TypeSafe.'
         : 'Khi bấm nút, thông tin nhãn YOLO sẽ được gửi tới TypeSafe dưới dạng văn bản, không kèm ảnh.'}</p>
@@ -82,7 +87,8 @@ export function JevReviewPanel({ image, access }: { image: ImageResult; access: 
       </Button>
       {running && <p className="jev-review-status" role="status">Đang chờ phản hồi từ TypeSafe.</p>}
     </>}
-    {result && <div className="jev-review-result">
+    {result && result.templateVersion === 'v3' && <V3Result result={result} />}
+    {result && result.templateVersion !== 'v3' && <div className="jev-review-result">
       <h3>Đánh giá tham khảo từ Jev</h3>
       <div className="manual-jev-meta">
         <Badge tone="purple">{result.model}</Badge>
@@ -118,4 +124,47 @@ export function JevReviewPanel({ image, access }: { image: ImageResult; access: 
     </div>}
     {synced && !researchOnly && <p className="jev-review-note">Ảnh đã gửi sang CVAT. Quyết định dùng cho task này đã được lưu.</p>}
   </section>
+}
+
+const operationLabels: Record<JevOperation, string> = {
+  add: 'Đối tượng chưa có khung (cần thêm)',
+  delete: 'Khung thừa hoặc trùng (cần xóa)',
+  resize: 'Khung lệch hoặc sai kích thước (cần chỉnh)',
+  relabel: 'Khung sai loại đối tượng (cần đổi nhãn)',
+}
+
+function V3Result({ result }: { result: V3JevReview }) {
+  const rows = [
+    { label: 'Mô hình (LightGBM)', cost: result.modelCost },
+    { label: 'Theo số đếm của Jev', cost: result.jevCost },
+  ]
+  const tokens = result.tokenUsage?.input_tokens
+  return <div className="jev-review-result">
+    <h3>Ý kiến thứ hai từ Jev</h3>
+    <div className="manual-jev-meta">
+      <Badge tone="purple">{result.model}</Badge>
+      <span>{result.sentImage ? 'Có ảnh và khung YOLO' : 'Chỉ văn bản'}</span>
+      {result.fromCache ? <span>Kết quả đã lưu</span> : result.latencyMs != null && <span>{number(result.latencyMs / 1000, 1)} giây</span>}
+      {tokens != null && <span>{number(tokens, 0)} token</span>}
+      {result.remainingToday != null && <span>Còn {result.remainingToday} lượt hôm nay</span>}
+    </div>
+    <p className="jev-review-caption">Số thao tác Jev ước tính (trung bình theo xác suất Jev chọn từng khoảng 0, 1–2, 3–5, 6+).</p>
+    <dl className="jev-signals">
+      {(Object.keys(operationLabels) as JevOperation[]).map(operation => <div key={operation}>
+        <dt>{operationLabels[operation]}</dt><dd><strong>{number(result.expectedOperations[operation], 1)}</strong></dd>
+      </div>)}
+    </dl>
+    <table className="jev-cost-table">
+      <thead><tr><th></th><th>AI hỗ trợ</th><th>Gán từ đầu</th><th>Rẻ hơn</th></tr></thead>
+      <tbody>{rows.map(({ label, cost }) => <tr key={label}>
+        <th scope="row">{label}</th>
+        <td>{cost.assisted == null ? '–' : number(cost.assisted, 0) + ' s'}</td>
+        <td>{cost.manual == null ? '–' : number(cost.manual, 0) + ' s'}</td>
+        <td><Badge tone={cost.route}>{routeLabel[cost.route]}</Badge></td>
+      </tr>)}</tbody>
+    </table>
+    <p className="jev-review-note"><strong>{result.agreesWithModel ? 'Jev đồng ý với mô hình.' : 'Jev nghiêng về cách khác với mô hình.'}</strong>{' '}
+      {result.routeScores.MANUAL != null && <>Khi hỏi trực tiếp, Jev chọn gán từ đầu với xác suất {percent(result.routeScores.MANUAL, 0)}. </>}
+      Đề xuất của hệ thống không đổi: Jev chỉ để người gán nhãn tham khảo.</p>
+  </div>
 }

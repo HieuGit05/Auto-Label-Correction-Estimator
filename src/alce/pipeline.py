@@ -1540,6 +1540,22 @@ def cvat_export_command(
             typer.echo(f"{name}: {output}")
 
 
+@app.command("build-demo-bundle")
+def build_demo_bundle_command(
+    output: Annotated[Path, typer.Option(help="Empty folder to write the bundle to.")] = Path(
+        "dist/demo-bundle"
+    ),
+    image_count: Annotated[int, typer.Option(help="final_test images to include.")] = 300,
+) -> None:
+    """Copy the V3 serving artifacts and a subset of final_test images for a hosted demo."""
+    from alce.service.demo_bundle import build_demo_bundle
+
+    summary = build_demo_bundle(output, image_count)
+    typer.echo(
+        f"bundle {output}: {summary['selected_images']} images, model {summary['model_version']}"
+    )
+
+
 @app.command()
 def serve(
     host: str = "127.0.0.1",
@@ -1557,6 +1573,27 @@ def serve(
     legacy: Annotated[
         bool, typer.Option(help="Serve the historical three-route experiment.")
     ] = False,
+    public: Annotated[
+        bool,
+        typer.Option(
+            help="Allow other machines (hosting): no CVAT, unlisted uploads, capped Jev and "
+            "uploads, password from ALCE_DEMO_ACCESS_CODE if set."
+        ),
+    ] = False,
+    frontend_dist: Annotated[
+        Path | None, typer.Option(help="Serve this built React app (frontend/dist) at /.")
+    ] = None,
+    available_images_only: Annotated[
+        bool, typer.Option(help="List only catalog images present on disk (demo bundle).")
+    ] = False,
+    trusted_proxies: Annotated[
+        str,
+        typer.Option(
+            envvar="ALCE_TRUSTED_PROXIES",
+            help="With --public: comma-separated IPs/CIDRs of the hosting proxy whose "
+            "X-Forwarded-For is believed (per-visitor caps). Others cannot forge it.",
+        ),
+    ] = "127.0.0.1",
 ) -> None:
     """Internal API (PROJECT_PLAN §9.3): /health, /predict, /metrics with the locked models."""
     import uvicorn
@@ -1564,18 +1601,29 @@ def serve(
     from alce.service.api import create_app
     from alce.service.inference import InferenceEngine
 
-    if (web or web_cvat or web_jev) and host not in ("127.0.0.1", "localhost", "::1"):
-        raise typer.BadParameter("The web extensions require a loopback host.")
+    web_enabled = web or web_cvat or web_jev
+    if web_enabled and not public and host not in ("127.0.0.1", "localhost", "::1"):
+        raise typer.BadParameter("The web extensions require a loopback host, or --public.")
+    if public and web_cvat:
+        raise typer.BadParameter("CVAT handoff stays local: drop --web-cvat with --public.")
+    if public and legacy:
+        raise typer.BadParameter("Only the V3 workflow can be served publicly.")
     uvicorn.run(
         create_app(
             lambda: InferenceEngine.from_artifacts(device=device, legacy=legacy),
-            web_directory=resolve_path("data") if web or web_cvat or web_jev else None,
+            web_directory=resolve_path("data") if web_enabled else None,
             cvat_enabled=web_cvat,
             jev_enabled=web_jev,
             binary=not legacy,
+            public=public,
+            frontend_directory=frontend_dist,
+            available_images_only=available_images_only,
         ),
         host=host,
         port=port,
+        proxy_headers=public,
+        # Never "*": then any caller could pick its own address and dodge the caps.
+        forwarded_allow_ips=trusted_proxies if public else None,
     )
 
 

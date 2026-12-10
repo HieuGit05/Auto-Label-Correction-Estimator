@@ -154,9 +154,20 @@ def _boxes(rows: pd.DataFrame, prediction: bool = False) -> list[dict]:
 
 
 class ResearchData:
-    def __init__(self, directory: Path, experiments: Path, binary: bool = False):
+    def __init__(
+        self,
+        directory: Path,
+        experiments: Path,
+        binary: bool = False,
+        public: bool = False,
+        available_images_only: bool = False,
+    ):
         self.directory = directory
         self.binary = binary
+        # Public servers keep each visitor's uploads unlisted (reachable only by their random id)
+        # and may ship a demo bundle with only part of the BDD images.
+        self.public = public
+        self.available_images_only = available_images_only
         self.experiments = (experiments / "v3" if binary else experiments) / SPLIT
         self.uploads = directory / "web_uploads"
         self.batches = directory / "uploaded_batches"
@@ -206,6 +217,8 @@ class ResearchData:
                 **density_fields(frame["estimated_object_count"], report["density"]["scale"])
             )
             frame["uses_dinov3"] = "dinov3" in report["variant"]
+        if self.available_images_only:
+            frame = frame[frame["path"].map(lambda path: Path(path).is_file())]
         ratio = frame["cost_correction"] / frame["cost_manual"].where(frame["cost_manual"] > 0)
         frame["effort"] = ratio.clip(0, 1)
         frame["savings"] = 1 - ratio
@@ -289,6 +302,8 @@ class ResearchData:
         }
 
     def uploaded_keys(self) -> list[str]:
+        if self.public:
+            return []
         keys = [
             path.parent.name for path in sorted(self.uploads.glob("*/batch.json"), reverse=True)
         ]
@@ -374,7 +389,7 @@ class ResearchData:
             else "Cost comparison crosses zero"
             if low <= 0 <= high
             else "Cost comparison excludes zero",
-            "jev": {"triggered": triggered, "reason": jev_reason},
+            "jev": {"triggered": triggered, "reason": jev_reason, **self.jev_hint(row)},
             "trace": [
                 {
                     "step": step,
@@ -404,6 +419,31 @@ class ResearchData:
         if details:
             self.overlays(key, item)
         return item
+
+    def jev_recommended(self, frame: pd.DataFrame) -> pd.Series:
+        from alce.service.jev import jev_recommendation
+
+        return pd.Series(
+            [
+                jev_recommendation(*values)[0]
+                for values in frame[
+                    ["cost_correction", "cost_manual", "delta_low", "delta_high"]
+                ].itertuples(index=False)
+            ],
+            index=frame.index,
+            dtype=bool,
+        )
+
+    def jev_hint(self, row: pd.Series) -> dict:
+        """V3: whether a Jev second opinion is recommended for this image (never a route)."""
+        if not self.binary:
+            return {}
+        from alce.service.jev import jev_recommendation
+
+        recommended, reason = jev_recommendation(
+            row["cost_correction"], row["cost_manual"], row["delta_low"], row["delta_high"]
+        )
+        return {"recommended": recommended, "recommendationReason": reason}
 
     def prelabels(self, image_id: str) -> list[dict]:
         if image_id.startswith("upload-"):
@@ -576,6 +616,16 @@ def thumbnail_bytes(path: Path, modified: int) -> bytes:
     return buffer.getvalue()
 
 
+def client_address(request: Request) -> str:
+    """Client for per-visitor caps (the daily Jev budget and the server-wide upload cap are
+    the hard limits).
+
+    X-Forwarded-For is never read here: callers can write it. uvicorn replaces the socket
+    address with the forwarded one only when the connection comes from a proxy listed in
+    `alce serve --trusted-proxies` (ALCE_TRUSTED_PROXIES)."""
+    return request.client.host if request.client else "unknown"
+
+
 class JevReviewRequest(BaseModel):
     confirmed: Literal[True]
 
@@ -673,7 +723,11 @@ def create_web_router(
         }.items():
             if value:
                 mask &= frame[column].eq(value)
-        if jev:
+        if jev == "Recommended":
+            if not data.binary:  # the recommendation rule exists only for the V3 cost comparison
+                raise HTTPException(422, "The Jev recommendation filter needs the V3 workflow.")
+            mask &= data.jev_recommended(frame)
+        elif jev:
             mask &= frame["called_jev"].eq(jev == "Triggered")
         for column, minimum, maximum in (
             ("quality", qualityMin, qualityMax),
@@ -739,7 +793,7 @@ def create_web_router(
 
     @router.post("/cvat/send")
     def handoff(body: Handoff) -> dict:
-        if cvat_availability(cvat_enabled) != "Configured":
+        if data.public or cvat_availability(cvat_enabled) != "Configured":
             raise HTTPException(503, "CVAT handoff is disabled or missing SDK credentials.")
         try:
             return data.handoff(sorted(set(body.ids)))
@@ -768,11 +822,11 @@ def create_web_router(
             raise HTTPException(415, "Jev review requires JSON.")
         if jev is None:
             raise HTTPException(503, "Jev review is disabled.")
-        return jev.review(image_id)
+        return jev.review(image_id, client_address(request))
 
     @router.post("/jev/{image_id}/route")
     def set_jev_route(image_id: str, body: JevRouteRequest, request: Request) -> dict:
-        if data.binary:
+        if data.binary or data.public:
             raise HTTPException(409, "Jev routing is available only in the historical workflow.")
         if request.headers.get("content-type", "").split(";", 1)[0].strip() != "application/json":
             raise HTTPException(415, "Jev review requires JSON.")

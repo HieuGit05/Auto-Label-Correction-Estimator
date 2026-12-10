@@ -16,7 +16,7 @@ export const mockApi = {
       image.id.toLowerCase().includes(f.search.trim().toLowerCase()) &&
       (!f.level || f.level === image.level) && (!f.route || f.route === image.estimate.route) &&
       (!f.weather || f.weather === image.weather) && (!f.time || f.time === image.time) &&
-      (!f.scene || f.scene === image.scene) && (!f.jev || (f.jev === 'Triggered') === image.jev.triggered) &&
+      (!f.scene || f.scene === image.scene) && (!f.jev || (f.jev === 'Recommended' ? Boolean(image.jev.recommended) : (f.jev === 'Triggered') === image.jev.triggered)) &&
       (!f.cvat || f.cvat === image.cvat.status) &&
       (image.estimate.quality ?? 0) >= Number(f.qualityMin) && (image.estimate.quality ?? 0) <= Number(f.qualityMax) &&
       (image.effort ?? 0) >= Number(f.effortMin) && (image.effort ?? 0) <= Number(f.effortMax),

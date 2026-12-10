@@ -13,6 +13,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from alce.annotation.uploaded_batch import read_batch, save_batch
+from alce.configuration import load_configuration
 from alce.detectors.infer import read_parts
 from alce.estimators.estimator import ImageEstimator
 from alce.routing.policy import locked_routing_policy
@@ -20,6 +21,8 @@ from alce.service.api import create_app, safe_image_id
 from alce.service.inference import InferenceEngine, yolo_device_of
 from alce.service.web import difficulty_fields
 from test_pipeline_end_to_end import run, workspace  # noqa: F401  (module fixture)
+
+OPERATIONS = ("add", "delete", "resize", "relabel")
 
 
 class StoredPredictionsDetector:
@@ -103,6 +106,75 @@ def test_binary_api_upload_filter_and_jev_fallback(served, tmp_path, monkeypatch
         assert client.post(review, json={"confirmed": True}).status_code == 429
         assert client.post(f"{review}/route", json={"review_id": None}).status_code == 409
         assert client.get(f"/web/images/{image}").json()["estimate"]["route"] == answer["route"]
+
+
+def test_v3_jev_review_gives_a_second_cost_but_never_changes_the_route(
+    served, tmp_path, monkeypatch
+):
+    from alce.routing.binary import BinaryRoutingPolicy
+    from alce.simulator.cost import load_cost_profile
+
+    root, legacy = served
+    row = next(final_test_images(root).itertuples())
+    monkeypatch.setenv("TYPESAFE_API_KEY", "test-key")
+    sent = []
+    buckets = {"none": 0.0, "one_or_two": 1.0, "three_to_five": 0.0, "six_or_more": 0.0}
+    answers = {
+        **{f"count_{operation}": {"probabilities": buckets} for operation in OPERATIONS},
+        "route": {"probabilities": {"assisted": 0.8, "manual": 0.2}},
+    }
+
+    def fake_jev(_url, headers, body, _timeout):
+        sent.append(json.loads(body))
+        if len(sent) == 1:
+            return 500, {}, b""  # rejected before any tokens were used
+        return 200, {}, json.dumps({"model": "test-jev", "answers": answers}).encode()
+
+    monkeypatch.setattr("alce.judges.jev_adapter.urllib_transport", fake_jev)
+    engine = InferenceEngine(
+        legacy.detector,
+        legacy.estimator,
+        BinaryRoutingPolicy(),
+        "test@v3",
+        legacy.detector_version,
+        legacy.settings,
+        density_scale=15.0,
+    )
+    app = create_app(
+        lambda: engine, web_directory=tmp_path, jev_enabled=True, binary=True, public=True
+    )
+    with TestClient(app) as client:
+        with open(row.path, "rb") as file:
+            answer = client.post(
+                "/web/predict", files={"image": ("road.jpg", file, "image/jpeg")}
+            ).json()
+        image = answer["web_id"]
+        assert isinstance(answer["jev_recommended"], bool)
+        # public servers keep visitor uploads unlisted: no catalog here, so nothing to list
+        assert client.get("/web/images").status_code == 404
+        assert client.get(f"/web/images/{image}").status_code == 200
+        failed = client.post(f"/web/jev/{image}", json={"confirmed": True})
+        assert failed.status_code == 502
+        review = client.post(f"/web/jev/{image}", json={"confirmed": True})
+        assert review.status_code == 200, review.text
+        body = review.json()
+        assert body["templateVersion"] == "v3" and body["routeUnchanged"] is True
+        # the failed call was not billed, so it did not use the daily budget
+        daily_limit = load_configuration("jev")["v3"]["public_daily_call_limit"]
+        assert body["remainingToday"] == daily_limit - 1
+        box_count = answer["n_predictions"]
+        expected = {"add": 1.5, "delete": min(1.5, box_count)}
+        assert body["expectedOperations"]["add"] == pytest.approx(expected["add"])
+        assert body["expectedOperations"]["delete"] == pytest.approx(expected["delete"])
+        profile = load_cost_profile(answer["cost_profile"])
+        assert body["jevCost"]["manual"] == pytest.approx(
+            profile.scan + profile.add * max(box_count - expected["delete"] + 1.5, 0), abs=1e-3
+        )
+        assert "statistical_estimate" not in sent[0]["state"]
+        assert client.post(f"/web/jev/{image}/route", json={"review_id": None}).status_code == 409
+        assert client.get(f"/web/images/{image}").json()["estimate"]["route"] == answer["route"]
+        again = client.post(f"/web/jev/{image}", json={"confirmed": True}).json()
+        assert again["fromCache"] is True and len(sent) == 2
 
 
 def test_served_answer_matches_the_pipeline(served, monkeypatch):
@@ -260,6 +332,8 @@ def test_manual_jev_review_applies_route_only_when_selected(served, tmp_path, mo
         image_id = upload.json()["web_id"]
         original = upload.json()["route"]
         desired = "MANUAL" if original != "MANUAL" else "ACCEPT"
+        # the "ask Jev" rule belongs to the V3 cost comparison only
+        assert client.get("/web/images", params={"jev": "Recommended"}).status_code == 422
         detail = f"/web/images/{image_id}"
         review = f"/web/jev/{image_id}"
         assert client.post(review, json={"confirmed": False}).status_code == 422
