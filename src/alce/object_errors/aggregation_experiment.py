@@ -884,16 +884,21 @@ def equal_risk_report(context, result, settings, parameters, p1, workflow_values
     }
 
 
-def v4_comparison(context, result, groups_val, stats, settings, per_image_policies) -> dict:
-    """V4 against V5 on the same target definitions only (estimator_val)."""
-    v4 = pd.read_parquet(_project_path(settings["evaluation"]["v4_predictions"])).reset_index()
+def v4_comparison(
+    context, result, groups_val, stats, settings, per_image_policies, v4_table=None
+) -> dict:
+    """V4 against V5 on the same target definitions only (estimator_val by default; P5 passes
+    the V4 final_test table: effort, T2, n_add, n_delete, n_relabel, route)."""
+    if v4_table is None:
+        v4_table = pd.read_parquet(_project_path(settings["evaluation"]["v4_predictions"]))
+    v4 = v4_table.reset_index()
     v4 = v4[v4["variant_id"] == "natural"]
     expectations = result["expectations"]
     summary = context.summary.set_index("image_id")
     ids = expectations.index
     v4 = v4.set_index("image_id").reindex(ids)
     if v4["effort"].isna().any():
-        raise ValueError("V4 predictions do not cover every estimator_val image")
+        raise ValueError(f"V4 predictions do not cover every {context.name} image")
     groups = groups_val.reindex(ids).to_numpy()
     observed = summary.loc[ids]
     parameters = WorkflowParameters.from_configuration()
@@ -983,8 +988,11 @@ def v4_comparison(context, result, groups_val, stats, settings, per_image_polici
     return {"report": report, "frame": frame}
 
 
-def challenge_report(context, result, groups_val, stats, settings, v4_frame) -> dict:
-    membership = pd.read_parquet(_project_path(settings["evaluation"]["challenge_membership"]))
+def challenge_report(
+    context, result, groups_val, stats, settings, v4_frame, membership=None, group_names=None
+) -> dict:
+    if membership is None:
+        membership = pd.read_parquet(_project_path(settings["evaluation"]["challenge_membership"]))
     membership = membership[~membership["is_synthetic"].astype(bool)]
     expectations = result["expectations"]
     observed = context.summary.set_index("image_id").loc[expectations.index]
@@ -992,7 +1000,7 @@ def challenge_report(context, result, groups_val, stats, settings, v4_frame) -> 
         "note": "V4 natural challenge membership on estimator_val (same definitions as V4 P2); "
         "small groups have wide intervals.",
     }
-    for group_name in settings["evaluation"]["challenge_groups"]:
+    for group_name in group_names or settings["evaluation"]["challenge_groups"]:
         ids = membership.loc[membership["group"] == group_name, "image_id"]
         ids = [i for i in ids if i in expectations.index]
         if not ids:

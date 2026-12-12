@@ -221,8 +221,8 @@ def parity_with_p3(prelabels: pd.DataFrame, candidates: pd.DataFrame, region: di
     }
 
 
-def load_scores(split: str) -> dict:
-    directory = p4_directory(split)
+def load_scores(split: str, directory: Path | None = None) -> dict:
+    directory = directory or p4_directory(split)
     region = np.load(directory / "region_scores.npz", allow_pickle=True)
     return {
         "prelabels": pd.read_parquet(directory / "prelabel_scores.parquet"),

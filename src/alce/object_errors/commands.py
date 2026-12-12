@@ -12,6 +12,8 @@ import hashlib
 import json
 import subprocess
 import time
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import asdict, replace
 from pathlib import Path
 
@@ -214,9 +216,26 @@ def _load_diagnostic_tables(split_name: str) -> dict[str, pd.DataFrame]:
 # Splits whose supervision tables may be read for scoring and calibration (P4). final_test is
 # never read before the locked final evaluation (P5).
 SCORING_SPLITS = ("estimator_train", "estimator_val", "calibration")
+FINAL_TEST = "final_test"
+_final_test_access = {"open": False}
+
+
+@contextmanager
+def final_test_access(reason: str) -> Iterator[None]:
+    """Open final_test to the scoring helpers for the locked P5 evaluation only. Outside this
+    block every helper keeps refusing final_test."""
+    print(f"[final-test-access] opened: {reason}", flush=True)
+    _final_test_access["open"] = True
+    try:
+        yield
+    finally:
+        _final_test_access["open"] = False
+        print("[final-test-access] closed", flush=True)
 
 
 def require_scoring_split(split_name: str) -> None:
+    if split_name == FINAL_TEST and _final_test_access["open"]:
+        return
     if split_name not in SCORING_SPLITS:
         raise ValueError(
             f"only {SCORING_SPLITS} can be scored before P5; '{split_name}' is reserved for the "
@@ -446,8 +465,11 @@ def pilot_images() -> pd.DataFrame:
 
 
 def local_image_path(manifest_path: str) -> Path:
-    """Estimator splits come from the official BDD train set; images are stored flat."""
-    return resolve_path("bdd_images_train") / Path(manifest_path.replace("\\", "/")).name
+    """Estimator splits come from the official BDD train set (images stored flat); final_test
+    is the official val set (manifest paths end in /val/<file>)."""
+    path = Path(manifest_path.replace("\\", "/"))
+    root = "bdd_images_val" if path.parent.name == "val" else "bdd_images_train"
+    return resolve_path(root) / path.name
 
 
 def run_pilot_fetch_images() -> dict:

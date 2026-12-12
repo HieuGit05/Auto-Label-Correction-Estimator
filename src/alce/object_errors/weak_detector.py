@@ -71,7 +71,12 @@ def weak_detector_images(settings: dict) -> pd.DataFrame:
     return rows.reset_index(drop=True)
 
 
-def pretrained_predictions(images: pd.DataFrame, settings: dict, device: str) -> pd.DataFrame:
+def pretrained_predictions(
+    images: pd.DataFrame,
+    settings: dict,
+    device: str,
+    cache_name: str = "predictions_pretrained.parquet",
+) -> pd.DataFrame:
     """Original COCO yolo26s.pt predictions mapped to BDD classes (cached, atomic write)."""
     from alce.data.schema import CLASS_ID_BY_NAME
     from alce.detectors.infer import (
@@ -82,7 +87,7 @@ def pretrained_predictions(images: pd.DataFrame, settings: dict, device: str) ->
     )
 
     cache = resolve_path("data") / "derived" / "v5" / "p4_2" / "weak_detector"
-    path = cache / "predictions_pretrained.parquet"
+    path = cache / cache_name
     if path.is_file():
         return pd.read_parquet(path)
     from ultralytics import YOLO
@@ -335,7 +340,20 @@ PAIRED = [
 ]
 
 
-def run_weak_detector(device: str = "cuda") -> dict:
+def run_weak_detector(
+    device: str = "cuda",
+    split: str = VALIDATION,
+    images: pd.DataFrame | None = None,
+    region_grid: list[int] | None = None,
+    reference: pd.DataFrame | None = None,
+    stored_summary: pd.DataFrame | None = None,
+    output=None,
+    cache_name: str = "predictions_pretrained.parquet",
+    protocol_note: str | None = None,
+) -> dict:
+    """S3 on estimator_val by default. P5 passes the final_test images (seeded sample), the
+    final_test region grid, the final_test per-image table (`reference`, parity of the
+    fine-tuned path), the final_test image summary and its own output directory / cache."""
     started = time.time()
     context = Context(device)
     settings = weak_detector_settings()
@@ -343,12 +361,15 @@ def run_weak_detector(device: str = "cuda") -> dict:
     from alce.object_errors.head_scoring import load_scores
     from alce.pipeline import load_predictions
 
-    locked["region_grid"] = list(load_scores(VALIDATION)["region"]["probabilities"].shape[1:])
-    images = weak_detector_images(settings)
+    if region_grid is None:
+        region_grid = list(load_scores(VALIDATION)["region"]["probabilities"].shape[1:])
+    locked["region_grid"] = list(region_grid)
+    if images is None:
+        images = weak_detector_images(settings)
     ids = set(images["image_id"])
-    fine_tuned = load_predictions(VALIDATION)
+    fine_tuned = load_predictions(split)
     fine_tuned = fine_tuned[fine_tuned["image_id"].isin(ids)].reset_index(drop=True)
-    pretrained = pretrained_predictions(images, settings, device)
+    pretrained = pretrained_predictions(images, settings, device, cache_name)
     _log(f"predictions: fine-tuned {len(fine_tuned)}, pretrained {len(pretrained)}")
     results = {
         "fine_tuned": evaluate_detector(context, "fine_tuned", fine_tuned, images, locked),
@@ -359,15 +380,18 @@ def run_weak_detector(device: str = "cuda") -> dict:
     index = frames["fine_tuned"].index
     weak, strong = frames["pretrained"].loc[index], frames["fine_tuned"]
     groups = strong["group_id"].to_numpy()
-    stored = load_supervision_tables(VALIDATION)["image_summary"].set_index("image_id").loc[index]
-    p4 = pd.read_parquet(v5_experiment_path("p4", "per_image_estimator_val.parquet")).set_index(
-        "image_id"
-    )
+    if stored_summary is None:
+        stored_summary = load_supervision_tables(VALIDATION)["image_summary"]
+    stored = stored_summary.set_index("image_id").loc[index]
+    if reference is None:
+        reference = pd.read_parquet(v5_experiment_path("p4", "per_image_estimator_val.parquet"))
+    p4 = reference.set_index("image_id")
     route_change = pd.crosstab(strong["route"], weak["route"], normalize="index")
     report = {
         "version": settings["version"],
         "git_commit": git_commit(),
-        "protocol": (
+        "protocol": protocol_note
+        or (
             "Same 500 estimator_val images (P2 pilot sample), two detectors, locked V5 pipeline "
             "with the Duplicate Rule; GT used for detector quality and true targets only. "
             "estimator_val is a development split. Costs are simulated seconds. final_test not "
@@ -432,7 +456,8 @@ def run_weak_detector(device: str = "cuda") -> dict:
         },
         "seconds": round(time.time() - started, 1),
     }
-    output = v5_experiment_path("p4_2")
+    output = output or v5_experiment_path("p4_2")
+    output.mkdir(parents=True, exist_ok=True)
     pd.concat(
         [frame.assign(detector=name) for name, frame in frames.items()]
     ).reset_index().to_parquet(output / "weak_detector_per_image.parquet", index=False)

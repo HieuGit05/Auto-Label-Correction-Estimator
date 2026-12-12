@@ -1900,6 +1900,25 @@ def v5_protocol_lock(
     typer.echo(f"written to {v5_experiment_path('p5_lock', 'protocol_lock_report.json')}")
 
 
+@app.command("v5-final-evaluation")
+def v5_final_evaluation(
+    device: Annotated[str, typer.Option(help="torch device for B2 / the weak detector")] = "cuda",
+    rehearsal: Annotated[
+        bool, typer.Option(help="run the identical code on estimator_val (no final_test read)")
+    ] = False,
+    weak_detector: Annotated[bool, typer.Option(help="run the weak-detector test")] = True,
+    resume: Annotated[
+        bool, typer.Option(help="reuse the checkpoint written after the corruption stage")
+    ] = False,
+) -> None:
+    """P5: the locked evaluation on final_test (historical reused holdout), once. Verifies every
+    locked hash first; nothing is trained or tuned."""
+    from alce.object_errors.final_evaluation import run_final_evaluation
+
+    report = run_final_evaluation(device, weak_detector, rehearsal, resume)
+    typer.echo(json.dumps(report["acceptance_final_test"]["status_counts"]))
+
+
 for _registered in app.registered_commands:
     _name = _registered.name or _registered.callback.__name__.replace("_", "-")
     _registered.callback = timed(_name, _registered.callback)

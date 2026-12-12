@@ -148,29 +148,40 @@ def ground_truth_components(tables: dict, parameters: WorkflowParameters) -> pd.
 
 
 class FollowupData:
-    def __init__(self) -> None:
+    def __init__(
+        self,
+        per_image: pd.DataFrame | None = None,
+        tables: dict | None = None,
+        membership: pd.DataFrame | None = None,
+        locked: dict | None = None,
+    ) -> None:
+        """estimator_val inputs by default; P5 passes the final_test per-image table, tables,
+        challenge membership and the final locked protocol."""
         self.settings = followup_settings()
         self.aggregation = aggregation_settings()
         workflow_values = load_configuration("v5/workflow")
         self.parameters = WorkflowParameters.from_configuration(None, workflow_values)
         targets = load_configuration("v5/targets")
         self.false_positive_weight = float(targets["quality_score"]["false_positive_weight"])
-        self.per_image = pd.read_parquet(
-            v5_experiment_path("p4", "per_image_estimator_val.parquet")
-        ).set_index("image_id")
-        self.tables = load_supervision_tables(VALIDATION)
+        if per_image is None:
+            per_image = pd.read_parquet(
+                v5_experiment_path("p4", "per_image_estimator_val.parquet")
+            ).set_index("image_id")
+        self.per_image = per_image
+        self.tables = tables if tables is not None else load_supervision_tables(VALIDATION)
         self.truth = ground_truth_components(self.tables, self.parameters).reindex(
             self.per_image.index
         )
         self.groups = self.per_image["observed__group_id"].to_numpy()
         bootstrap = self.aggregation["bootstrap"]
         self.stats = Statistics(int(bootstrap["resamples"]), int(bootstrap["seed"]))
-        membership = pd.read_parquet(
-            _project_path(self.aggregation["evaluation"]["challenge_membership"])
-        )
+        if membership is None:
+            membership = pd.read_parquet(
+                _project_path(self.aggregation["evaluation"]["challenge_membership"])
+            )
         membership = membership[~membership["is_synthetic"].astype(bool)]
         self.challenge = {name: set(rows["image_id"]) for name, rows in membership.groupby("group")}
-        self.locked = json.loads(
+        self.locked = locked or json.loads(
             (resolve_path("models") / "v5" / "locked_protocol.json").read_text(encoding="utf-8")
         )
         self.levels = EffortLevels(

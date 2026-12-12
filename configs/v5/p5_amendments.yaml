@@ -1,0 +1,71 @@
+# ALCE V5 P5 protocol amendments. Approved by the team lead on 2026-12-12 after the S5 review and
+# written BEFORE final_test labels, scores or images were read by V5. The locked protocol
+# (configs/v5/p5_evaluation.yaml, models/v5/final/final_protocol.json) stays unchanged; this file
+# and its SHA-256 are recorded in the P5 report. None of these changes a method, threshold,
+# hyperparameter, architecture, anchor, lambda or cost profile.
+version: v5-p5-amendments-1
+approved: "2026-12-12, team lead (S5 review decisions 1-3)"
+base_protocol: configs/v5/p5_evaluation.yaml
+
+amendments:
+  empty_predictions_group:
+    decision: 1
+    change: add empty_predictions to analyses.challenge_groups (it exists in the estimator_val
+      membership and was left out of the locked list by mistake)
+
+  challenge_membership_source:
+    decision: 1
+    change: >-
+      final_test challenge groups are built from GT, offline, for evaluation only. The V4 P6
+      final_test membership (experiments/v4/p6/challenge_membership.parquet) was produced by the
+      same V4 P2 generator and rules as the estimator_val membership V5 already uses
+      (experiments/v4/data/p2-v1/challenge_natural.parquet), so it is reused unchanged instead of
+      re-implementing the rules (the V4 generator source is no longer in the repository). It
+      is checked against the V5 final_test supervision (empty_predictions = no pre-label;
+      every image in final_test) and the check is reported.
+    file: experiments/v4/p6/challenge_membership.parquet
+    sha256: 42f57c94ccf3d010f05914763076d14f88e15e7c262d2f57d6cfc510a87c17bc
+
+  v4_baseline_source:
+    decision: 3
+    change: >-
+      V4 final_test predictions exist (experiments/v4/p6). The direct comparison uses the
+      same images and the same definitions as the P4 estimator_val comparison: V4 D0_F3
+      'effort' (prediction of T2) and the V5 normalized error on both targets, the shared
+      operation cost 10 ADD + 1.5 DELETE + 2.5 RELABEL, and V4 routes costed with the V5 workflow
+      model. V4's own P6 metrics (different targets / cost model) are reported separately as
+      historical, not compared.
+    files:
+      experiments/v4/p6/final_predictions.parquet: ae28b38aac65328dd130ef71fb76645e30fb07ddf95dcdb4bc353c35038a07a2
+      experiments/v4/p6/evaluation_targets.parquet: dd687df9b1fa1a2fe5f560646b0d71c0cf8f306877afc06443eaa32b81189d99
+
+  images:
+    decision: 2
+    change: all 10,000 final_test images are stored locally (official BDD val); no download.
+      Samples use the declared seeded rules and are not changed after results are seen.
+    controlled_corruption_sample: 600 final_test images, development_sample() of P4.1 (seed 42)
+    weak_detector_sample: 500 final_test images, sorted by image_id, numpy default_rng(42)
+      choice without replacement (the protocol makes this test optional; images are available,
+      so it is run)
+
+  severity_weighted_residual_risk:
+    change: >-
+      The workflow cost model has no per-entry residual, so a severity-weighted residual risk
+      per policy cannot be computed without new cost-model code. P5 reports residual errors and
+      residual critical-class errors per policy, and the severity quality score (predicted vs
+      observed, both weightings). Declared before reading final_test.
+
+  additional_reporting:
+    change: >-
+      Team-lead reporting requests (descriptive only, no criterion change): per-group table for
+      natural / dense / sparse x good / bad and empty_predictions with GT and pre-label counts,
+      true / predicted effort and correction cost, AI-assisted and manual workload, estimated
+      and realized saving and saving rate, residual risk, J and route distribution (4 workflows
+      and 3 decisions); per-image export for P6; representative success and failure cases for
+      the demo, selected by declared rules (not a substitute for the full-set evaluation).
+    demo_case_rules:
+      per_group_cases: 2                    # natural_good, natural_bad, dense_good, sparse_bad,
+                                            # dense_bad, empty_predictions
+      success: smallest |predicted - observed| effort score within the group, ties by image_id
+      failure: largest |predicted - observed| effort score within the group, ties by image_id
+      also: largest realized J regret of the cost-sensitive route vs the oracle (2 images)

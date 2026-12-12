@@ -102,14 +102,16 @@ def _add_variant(context, operation: str, fraction: float, frame, applied: int) 
     )
 
 
-def build_variants(image_ids, settings: dict, threshold: float, minimum_iou: float):
+def build_variants(
+    image_ids, settings: dict, threshold: float, minimum_iou: float, split: str = VALIDATION
+):
     """All corrupted prediction tables (pseudo-image ids) and the variant index."""
     corruption = settings["controlled_corruption"]
     from alce.pipeline import load_predictions
 
-    tables = load_supervision_tables(VALIDATION)
+    tables = load_supervision_tables(split)
     errors = tables["prelabel_errors"].set_index(["image_id", "pred_id"])
-    predictions = load_predictions(VALIDATION)
+    predictions = load_predictions(split)
     predictions = predictions[predictions["image_id"].isin(set(image_ids))]
     truth = _read_ground_truth()
     truth = truth[truth["image_id"].isin(set(image_ids))]
@@ -451,12 +453,18 @@ def _auroc_with_interval(groups, labels, scores, resamples: int, seed: int) -> d
     return {"auroc": result["value"], "ci95": result["ci95"], "images": int(len(labels))}
 
 
-def natural_tests(effort_frame: pd.DataFrame, per_image: pd.DataFrame, settings, aggregation):
-    """Acceptance tests on real detector errors (full estimator_val)."""
+def natural_tests(
+    effort_frame: pd.DataFrame, per_image: pd.DataFrame, settings, aggregation, membership=None
+):
+    """Acceptance tests on real detector errors (full estimator_val by default; P5 passes the
+    final_test membership)."""
     from alce.object_errors.aggregation_experiment import _project_path
 
     tests = settings["acceptance_tests"]
-    membership = pd.read_parquet(_project_path(aggregation["evaluation"]["challenge_membership"]))
+    if membership is None:
+        membership = pd.read_parquet(
+            _project_path(aggregation["evaluation"]["challenge_membership"])
+        )
     membership = membership[~membership["is_synthetic"].astype(bool)]
     good = set(membership.loc[membership["group"] == tests["good_bad_groups"]["good"], "image_id"])
     bad = set(membership.loc[membership["group"] == tests["good_bad_groups"]["bad"], "image_id"])

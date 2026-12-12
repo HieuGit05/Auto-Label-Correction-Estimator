@@ -207,7 +207,9 @@ def level_report(per_image_val: pd.DataFrame, per_image_cal_b: pd.DataFrame) -> 
 # --- acceptance ---
 
 
-def _criterion(group, threshold, value, met, comparison, ci95=None, **extra) -> dict:
+def _criterion(
+    group, threshold, value, met, comparison, ci95=None, evidence=DEVELOPMENT_EVIDENCE, **extra
+) -> dict:
     return {
         "group": group,
         "threshold": threshold,
@@ -215,23 +217,32 @@ def _criterion(group, threshold, value, met, comparison, ci95=None, **extra) -> 
         "value": value,
         "ci95": ci95,
         "status": "met" if met else "not met",
-        "evidence": DEVELOPMENT_EVIDENCE,
+        "evidence": evidence,
         **extra,
     }
 
 
 def acceptance_table(
-    evaluation: dict, corruption: dict, levels: dict, severity: dict, weak_detector: dict
+    evaluation: dict,
+    corruption: dict,
+    levels: dict,
+    severity: dict,
+    weak_detector: dict | None,
+    evidence: str = DEVELOPMENT_EVIDENCE,
 ) -> dict:
-    """Status of every declared criterion on development data. `evaluation` is
-    configs/v5/p5_evaluation.yaml acceptance."""
+    """Status of every declared criterion (development data by default; P5 passes final_test
+    results and its evidence label). `evaluation` is configs/v5/p5_evaluation.yaml acceptance.
+    Without a weak-detector result that criterion is reported as not measured."""
+    from functools import partial
+
+    criterion = partial(_criterion, evidence=evidence)
     primary = evaluation["primary_retake_targets"]
     secondary = evaluation["secondary_added_after_development_results"]
     natural = corruption["natural_errors"]
     synthetic = corruption["synthetic_errors"]["operations"]
     table = {}
     auroc = natural["good_bad_auroc_predicted_score"]
-    table["natural_good_bad_auroc"] = _criterion(
+    table["natural_good_bad_auroc"] = criterion(
         "primary (original retake target)",
         primary["natural_good_bad_auroc_minimum"],
         auroc["auroc"],
@@ -242,7 +253,7 @@ def acceptance_table(
     minimum = primary["controlled_corruption_level_spearman_minimum"]
     for operation in OPERATIONS:
         value = synthetic[operation]["mean_spearman_predicted"]
-        table[f"corruption_level_spearman_{operation}"] = _criterion(
+        table[f"corruption_level_spearman_{operation}"] = criterion(
             "primary (original retake target)",
             minimum,
             value,
@@ -251,7 +262,7 @@ def acceptance_table(
             monotone_share=synthetic[operation]["monotone_share_predicted"],
         )
     rho = natural["good_images_spearman_predicted_score_vs_gt_count"]
-    table["good_images_object_count_spearman"] = _criterion(
+    table["good_images_object_count_spearman"] = criterion(
         "secondary (added after development results)",
         secondary["good_images_object_count_spearman_absolute_maximum"],
         rho,
@@ -260,7 +271,7 @@ def acceptance_table(
     )
     for name, values in levels["good_images_predicted_low"].items():
         share = values["predicted_low_share"]
-        table[f"good_images_predicted_low_share_{name}"] = _criterion(
+        table[f"good_images_predicted_low_share_{name}"] = criterion(
             "secondary (added after development results)",
             secondary["good_images_predicted_low_share_minimum"],
             share,
@@ -274,7 +285,7 @@ def acceptance_table(
         for operation in ("relabel_same_group", "relabel_cross_group")
     }
     same, cross = change["relabel_same_group"], change["relabel_cross_group"]
-    table["relabel_same_group_risk_rise_below_cross_group"] = _criterion(
+    table["relabel_same_group_risk_rise_below_cross_group"] = criterion(
         "secondary (added after development results)",
         "cross > 0 and same < cross (severity-weighted error at full corruption)",
         change,
@@ -282,20 +293,21 @@ def acceptance_table(
         "rule",
         severity_weighting=chosen,
     )
-    paired = weak_detector["paired_pretrained_minus_fine_tuned"]["predicted_effort_score"]
-    table["weak_detector_predicted_effort_higher"] = _criterion(
-        "secondary (added after development results)",
-        "paired difference CI lower bound > 0",
-        paired["difference"],
-        paired["ci95"][0] > 0,
-        "ci95[0] > 0",
-        paired["ci95"],
-        sample="500-image estimator_val pilot sample (S3)",
-    )
+    if weak_detector is not None:
+        paired = weak_detector["paired_pretrained_minus_fine_tuned"]["predicted_effort_score"]
+        table["weak_detector_predicted_effort_higher"] = criterion(
+            "secondary (added after development results)",
+            "paired difference CI lower bound > 0",
+            paired["difference"],
+            paired["ci95"][0] > 0,
+            "ci95[0] > 0",
+            paired["ci95"],
+            sample=weak_detector.get("images"),
+        )
     for name, verdict in corruption["acceptance"].items():
         if name == "status":
             continue
-        table[f"p4_1_proposed_{name}"] = _criterion(
+        table[f"p4_1_proposed_{name}"] = criterion(
             "secondary (P4.1 proposals, declared before the corruption results)",
             verdict.get("threshold", verdict.get("threshold_absolute_maximum")),
             verdict["value"],
