@@ -42,6 +42,39 @@ Endpoints: `/v5/health`, `POST /v5/predict` (upload), `/v5/images`, `/v5/images/
 (`?evaluation=true` attaches the GT-derived block after the inference answer),
 `/v5/images/{id}/file`, `/v5/demo-cases`, `/v5/report`.
 
+### Frontend (Annotation Intelligence Workspace)
+
+```
+cd frontend
+npm install
+npm run dev      # http://localhost:5173, proxies /api to 127.0.0.1:8000
+npm run build    # typecheck + production build
+```
+
+Pages: Annotation Analysis (default), Demo Cases, Experiments, CVAT Tasks, Architecture,
+Settings. Every value comes from the V5 API or the P5 report; the V3 pages stay in
+`frontend/src/pages` but are no longer routed. The colour threshold
+`visualization.suggested_action_threshold` (0.5, `configs/v5/serving.yaml`) is display-only.
+
+### CVAT (local server, sandbox project `alce-sandbox-SIMULATED` only)
+
+Credentials stay in `.env` on the server (`ALCE_CVAT_URL`, `ALCE_CVAT_ACCESS_TOKEN`, a Personal
+Access Token from CVAT -> Profile -> Access tokens); they are never sent to the browser.
+
+```
+alce v5-cvat-check                    # read-only preflight -> experiments/v5/p6/cvat/preflight.json
+alce v5-cvat-sandbox-schema           # shows the attribute / label additions (dry run)
+alce v5-cvat-sandbox-schema --apply   # adds them to the sandbox only (needs approval)
+alce v5-cvat-round-trip               # creates sandbox tasks, exports, checks (needs approval)
+alce v5-serve --cvat-write            # enables Create Task / Export Final in the UI
+```
+
+CVAT endpoints: `/v5/cvat/status`, `/v5/cvat/preview/{id}`, `POST /v5/cvat/tasks/{id}`,
+`/v5/cvat/tasks/{id}/status`, `POST /v5/cvat/tasks/{id}/export-final`. Task content per
+workflow: Quick Review = pre-labels only; Targeted = pre-labels + box flags + missing regions;
+Full Review = pre-labels + assistive hints; Manual = empty task. The final export removes every
+`alce_*` label and attribute.
+
 ## 3. Parity with the locked offline pipeline (P6.1, 40 final_test images)
 
 Sample: every P5 demo case and the two largest route-regret images (20 unique images), plus 20
@@ -81,3 +114,6 @@ above are reported as they are.
   `input_note`.
 * The estimated saving against Manual Annotation mostly reflects having YOLO pre-labels; ALCE's
   own contribution is the expected decision benefit against always choosing Quick Review.
+* The locked Targeted policy flags 0 pre-labels per image on final_test (P5 flags summary), so
+  Targeted CVAT tasks carry missing-region flags but usually no box flags. No final_test image
+  is routed to Manual Annotation.

@@ -33,6 +33,12 @@ manifest_files:
     - v5/heads.yaml
     - v5/serving.yaml
 
+# Display only: a pre-label is coloured / given an inspection hint (check_delete, check_resize,
+# check_relabel) when that probability reaches this value. It never feeds the estimator, the
+# targeted flags or the decision policy (those come from models/v5/final).
+visualization:
+  suggested_action_threshold: 0.5
+
 # B2 cell grid of the locked region head: read from the P5 final_test region scores (shape check)
 region_grid_source: data/derived/v5/p5/final_test/region_scores.npz
 

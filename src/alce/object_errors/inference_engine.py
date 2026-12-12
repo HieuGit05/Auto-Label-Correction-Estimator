@@ -384,9 +384,15 @@ def _number(value) -> float | None:
     return None if not np.isfinite(value) else round(value, 6)
 
 
-def suggested_box_action(row: pd.Series) -> str:
+def suggested_action_threshold() -> float:
+    """Visualization threshold of configs/v5/serving.yaml (display only)."""
+    return float(load_configuration("v5/serving")["visualization"]["suggested_action_threshold"])
+
+
+def suggested_box_action(row: pd.Series, threshold: float = 0.5) -> str:
     """Inspection hint of one pre-label from its own probabilities (display only; the route
-    and the targeted flags of the locked pipeline are not changed by it)."""
+    and the targeted flags of the locked pipeline are not changed by it). `threshold` is the
+    visualization threshold of configs/v5/serving.yaml."""
     if bool(row["duplicate_rule_flag"]):
         return "delete_duplicate"
     keep = 1.0 - float(row["p_delete"])
@@ -396,7 +402,7 @@ def suggested_box_action(row: pd.Series) -> str:
         "check_relabel": keep * float(row["p_relabel_given_keep"]),
     }
     action, probability = max(candidates.items(), key=lambda item: item[1])
-    return action if probability >= 0.5 else "keep"
+    return action if probability >= threshold else "keep"
 
 
 def image_payload(pipeline: LockedPipeline, scored: dict, image_id: str) -> dict:
@@ -416,6 +422,7 @@ def image_payload(pipeline: LockedPipeline, scored: dict, image_id: str) -> dict
         kind: set(flags.loc[flags["item_kind"] == kind, "item_key"].astype(int))
         for kind in (ITEM_PRELABEL, ITEM_CANDIDATE, ITEM_REGION)
     }
+    threshold = suggested_action_threshold()
     boxes = scored["boxes"]
     boxes = boxes[boxes["image_id"] == image_id].sort_values("pred_id")
     box_items = []
@@ -445,7 +452,7 @@ def image_payload(pipeline: LockedPipeline, scored: dict, image_id: str) -> dict
                 "severity_object_weight": _number(box["severity_object_weight"]),
                 "expected_severity": _number(box["expected_severity"]),
                 "targeted_flag": int(box["pred_id"]) in flagged[ITEM_PRELABEL],
-                "suggested_action": suggested_box_action(box),
+                "suggested_action": suggested_box_action(box, threshold),
             }
         )
     candidates = calibrated["candidates"]
@@ -453,7 +460,8 @@ def image_payload(pipeline: LockedPipeline, scored: dict, image_id: str) -> dict
         "p_missing", ascending=False
     )
     merged = prediction["merged"]
-    merged = merged[merged["image_id"] == image_id].set_index("pred_id")["expected_objects"]
+    # one candidate may absorb several regions: its merged mass is their sum (as model_flags)
+    merged = merged[merged["image_id"] == image_id].groupby("pred_id")["expected_objects"].sum()
     candidate_items = [
         {
             "pred_id": int(candidate["pred_id"]),
@@ -583,6 +591,10 @@ def image_payload(pipeline: LockedPipeline, scored: dict, image_id: str) -> dict
         },
         "workflows": workflows,
         "boxes": box_items,
+        "visualization": {
+            "suggested_action_threshold": threshold,
+            "note": "display only; not used by the estimator or the decision policy",
+        },
     }
 
 

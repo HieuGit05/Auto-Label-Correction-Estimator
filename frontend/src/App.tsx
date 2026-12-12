@@ -1,25 +1,29 @@
 import { lazy, Suspense } from 'react'
-import { BrowserRouter, Link, Route, Routes } from 'react-router-dom'
+import { BrowserRouter, Link, Navigate, Route, Routes } from 'react-router-dom'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { Shell } from './components/layout/Shell'
 import { Button, Loading, State } from './components/ui'
-import { WorkspaceProvider } from './hooks/workspace'
-import Overview from './pages/Overview'
-const ImageAnalysis = lazy(() => import('./pages/ImageAnalysis'))
-const DatasetExplorer = lazy(() => import('./pages/DatasetExplorer'))
-const ExperimentResults = lazy(() => import('./pages/ExperimentResults'))
-// Development-only mockup gallery; removed from production builds.
-const AnalysisMockups = import.meta.env.DEV ? lazy(() => import('./pages/ImageAnalysis/Mockups')) : null
+import { V5Shell } from './v5/Shell'
+import { V5WorkspaceProvider } from './v5/workspace'
+import './v5/v5.css'
+// V3 pages (src/pages) stay in the code base but are no longer routed (approved P6 design).
+const AnnotationAnalysis = lazy(() => import('./v5/pages/AnnotationAnalysis'))
+const DemoCases = lazy(() => import('./v5/pages/DemoCases'))
+const Experiments = lazy(() => import('./v5/pages/Experiments'))
+const CvatTasks = lazy(() => import('./v5/pages/CvatTasks'))
+const Architecture = lazy(() => import('./v5/pages/Architecture'))
+const Settings = lazy(() => import('./v5/pages/Settings'))
 const client = new QueryClient({ defaultOptions: { queries: { staleTime: 30_000, retry: false, refetchOnWindowFocus: false } } })
 export default function App() {
-  return <QueryClientProvider client={client}><WorkspaceProvider><BrowserRouter><Suspense fallback={<Loading />}><Routes>
-    <Route element={<Shell />}>
-      <Route index element={<Overview />} />
-      <Route path="analysis/:id?" element={<ImageAnalysis />} />
-      {AnalysisMockups && <Route path="analysis-mockups" element={<AnalysisMockups />} />}
-      <Route path="dataset" element={<DatasetExplorer />} />
-      <Route path="experiments" element={<ExperimentResults />} />
-      <Route path="*" element={<><State title="Không tìm thấy trang" /><Button asChild><Link to="/">Về trang tổng quan</Link></Button></>} />
+  return <QueryClientProvider client={client}><V5WorkspaceProvider><BrowserRouter><Suspense fallback={<Loading />}><Routes>
+    <Route element={<V5Shell />}>
+      <Route index element={<Navigate to="/analysis" replace />} />
+      <Route path="analysis/:id?" element={<AnnotationAnalysis />} />
+      <Route path="demo-cases" element={<DemoCases />} />
+      <Route path="experiments" element={<Experiments />} />
+      <Route path="cvat" element={<CvatTasks />} />
+      <Route path="architecture" element={<Architecture />} />
+      <Route path="settings" element={<Settings />} />
+      <Route path="*" element={<><State title="Không tìm thấy trang" /><Button asChild><Link to="/analysis">Về Annotation Analysis</Link></Button></>} />
     </Route>
-  </Routes></Suspense></BrowserRouter></WorkspaceProvider></QueryClientProvider>
+  </Routes></Suspense></BrowserRouter></V5WorkspaceProvider></QueryClientProvider>
 }

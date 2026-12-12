@@ -9,6 +9,11 @@
     GET  /v5/images/{id}/file           the image file (final_test or an upload)
     GET  /v5/demo-cases                 P5 demo cases (success and failure, unfiltered)
     GET  /v5/report                     the P5 final evaluation report (met and unmet criteria)
+    GET  /v5/cvat/status                read-only CVAT preflight (server, auth, sandbox schema)
+    GET  /v5/cvat/preview/{id}          task content of the locked workflow (no CVAT write)
+    POST /v5/cvat/tasks/{id}            create / reuse the sandbox task (--cvat-write only)
+    GET  /v5/cvat/tasks/{id}/status     job stage / state
+    POST /v5/cvat/tasks/{id}/export-final  export without alce_* metadata
 
 Inference never reads ground truth. Evaluation Mode reads the P5 outputs and the final_test
 supervision tables through `final_test_access` for display only; nothing is tuned. Every
@@ -265,17 +270,29 @@ def evaluation_block(data: P5Data, image_id: str, decisions: dict) -> dict:
 class V5Service:
     """Pipeline, detector and data, shared by every request (one image at a time)."""
 
-    def __init__(self, pipeline, detector, data: P5Data, uploads: Path, health: dict) -> None:
+    def __init__(
+        self,
+        pipeline,
+        detector,
+        data: P5Data,
+        uploads: Path,
+        health: dict,
+        cvat_factory: Callable | None = None,
+        cvat_writes: bool = False,
+    ) -> None:
         self.pipeline = pipeline
         self.detector = detector
         self.data = data
         self.uploads = Path(uploads)
         self.health = health
+        self.cvat_factory = cvat_factory
+        self.cvat_writes = cvat_writes
         self._lock = threading.Lock()
+        self._cvat_lock = threading.Lock()
         self._cache: OrderedDict[str, dict] = OrderedDict()
 
     @classmethod
-    def from_artifacts(cls, device: str = "cpu") -> V5Service:
+    def from_artifacts(cls, device: str = "cpu", cvat_writes: bool = False) -> V5Service:
         from alce.configuration import resolve_path
         from alce.detectors.infer import PredictionSettings, YoloDetector
         from alce.object_errors.inference_engine import LockedPipeline, read_serving_manifest
@@ -301,12 +318,20 @@ class V5Service:
             "cost_profile": pipeline.parameters.profile_name,
             "penalty_factor_lambda": pipeline.parameters.penalty_factor,
         }
+
+        def cvat_factory():
+            from alce.annotation.v5_cvat_commands import sandbox_client
+
+            return sandbox_client()
+
         return cls(
             pipeline,
             detector,
             P5Data(resolve_path("experiments")),
             resolve_path("data") / "derived" / "v5" / "p6" / "uploads",
             health,
+            cvat_factory,
+            cvat_writes,
         )
 
     # -- inference --
@@ -388,6 +413,74 @@ class V5Service:
         if not path.is_file():
             raise FileNotFoundError(path.name)
         return path
+
+    # -- CVAT (SIMULATED sandbox only; credentials stay on the server) --
+
+    def payload(self, image_id: str) -> dict:
+        if image_id.startswith(UPLOAD_PREFIX):
+            return self.upload(image_id)
+        return self.bdd_image(image_id, evaluation=False)
+
+    def cvat(self):
+        if self.cvat_factory is None:
+            raise RuntimeError("CVAT is not configured for this server")
+        return self.cvat_factory()
+
+    def cvat_plan(self, image_id: str):
+        from alce.annotation.v5_cvat import plan_task
+        from alce.object_errors.inference_engine import suggested_action_threshold
+
+        sandbox = self.cvat()
+        model_version = str(self.health.get("final_protocol_sha256", "unknown"))[:8]
+        plan = plan_task(
+            self.payload(image_id), sandbox.settings, model_version, suggested_action_threshold()
+        )
+        return sandbox, plan
+
+    def cvat_status(self) -> dict:
+        try:
+            report = self.cvat().preflight()
+            report["connected"] = True
+        except Exception as error:  # shown on the page, never hidden
+            report = {"connected": False, "error": f"{type(error).__name__}: {str(error)[:200]}"}
+        report["writes_enabled"] = self.cvat_writes
+        return report
+
+    def cvat_preview(self, image_id: str) -> dict:
+        sandbox, plan = self.cvat_plan(image_id)
+        return {**plan.preview(), "task": sandbox.task_status(plan.name)}
+
+    def cvat_create(self, image_id: str) -> dict:
+        if not self.cvat_writes:
+            raise PermissionError("CVAT writes are disabled (start with --cvat-write)")
+        sandbox, plan = self.cvat_plan(image_id)
+        with self._cvat_lock:
+            return sandbox.create_task(plan, self.image_file(image_id))
+
+    def cvat_sync(self, image_id: str) -> dict:
+        sandbox, plan = self.cvat_plan(image_id)
+        return sandbox.task_status(plan.name)
+
+    def cvat_export_final(self, image_id: str) -> dict:
+        from alce.annotation.formats import read_cvat_image_annotations
+        from alce.annotation.v5_cvat import contains_alce_metadata, strip_alce_metadata
+        from alce.configuration import resolve_path
+
+        sandbox, plan = self.cvat_plan(image_id)
+        directory = resolve_path("experiments") / "v5" / "p6" / "cvat" / "exports"
+        with self._cvat_lock:
+            raw = sandbox.export_xml(plan.name, directory)
+        final = strip_alce_metadata(raw, sandbox.settings)
+        path = directory / f"{plan.name}.final.xml"
+        path.write_text(final, encoding="utf-8")
+        boxes = read_cvat_image_annotations(final)
+        return {
+            "task_name": plan.name,
+            "final_file": str(path.relative_to(resolve_path("experiments"))),
+            "boxes": len(boxes),
+            "classes": sorted(boxes["class_name"].unique()),
+            "alce_metadata_removed": not contains_alce_metadata(final, sandbox.settings),
+        }
 
     # -- research views --
 
@@ -512,5 +605,37 @@ def create_v5_app(service_loader: Callable[[], V5Service]) -> FastAPI:
     @app.get("/v5/report")
     def report() -> dict:
         return service().data.report()
+
+    def cvat_call(action: Callable, image_id: str | None = None):
+        try:
+            return action(checked(image_id)) if image_id is not None else action()
+        except KeyError as error:
+            raise HTTPException(404, "image not found") from error
+        except PermissionError as error:
+            raise HTTPException(403, str(error)) from error
+        except FileNotFoundError as error:
+            raise HTTPException(404, str(error)) from error
+        except RuntimeError as error:
+            raise HTTPException(409, str(error)) from error
+
+    @app.get("/v5/cvat/status")
+    def cvat_status() -> dict:
+        return service().cvat_status()
+
+    @app.get("/v5/cvat/preview/{image_id}")
+    def cvat_preview(image_id: str) -> dict:
+        return cvat_call(service().cvat_preview, image_id)
+
+    @app.post("/v5/cvat/tasks/{image_id}")
+    def cvat_create(image_id: str) -> dict:
+        return cvat_call(service().cvat_create, image_id)
+
+    @app.get("/v5/cvat/tasks/{image_id}/status")
+    def cvat_sync(image_id: str) -> dict:
+        return cvat_call(service().cvat_sync, image_id)
+
+    @app.post("/v5/cvat/tasks/{image_id}/export-final")
+    def cvat_export_final(image_id: str) -> dict:
+        return cvat_call(service().cvat_export_final, image_id)
 
     return app

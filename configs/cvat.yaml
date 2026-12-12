@@ -8,3 +8,18 @@ image_quality: 95
 maximum_retries: 3
 backoff_seconds: 2.0
 smoke_test_image_count: 20
+
+# V5 P6: only the sandbox project above is used. ALCE warnings travel as an extra rectangle
+# label and alce_* attributes; the final dataset export removes all of them.
+v5:
+  task_name_prefix: alce-v5p6
+  export_format: CVAT for images 1.1
+  import_format: CVAT 1.1        # importer name of the same XML format (server 2.74)
+  round_trip_tolerance_pixels: 0.5
+  region_label: alce_check_region
+  box_flag_attribute: alce_flag
+  box_flag_values: [none, check_delete, check_resize, check_relabel, delete_duplicate, targeted]
+  error_probability_attribute: alce_error_probability
+  region_source_attribute: alce_source
+  region_source_values: [missing_region, missing_candidate]
+  expected_objects_attribute: alce_expected_objects

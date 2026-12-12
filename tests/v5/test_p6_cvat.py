@@ -1,0 +1,245 @@
+"""P6.4: V5 CVAT task plans, sandbox schema, metadata stripping and idempotency (mock client)."""
+
+from __future__ import annotations
+
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from alce.annotation.formats import read_cvat_image_annotations
+from alce.annotation.v5_cvat import (
+    SandboxCvat,
+    V5CvatSettings,
+    contains_alce_metadata,
+    plan_task,
+    schema_changes,
+    schema_is_ready,
+    strip_alce_metadata,
+    task_name,
+    version_compatible,
+)
+from alce.data.schema import BDD_CLASSES
+
+
+@pytest.fixture
+def settings() -> V5CvatSettings:
+    return V5CvatSettings.from_configuration()
+
+
+def _payload(workflow: str) -> dict:
+    decision = {
+        "quick_review": ("quick_review", None),
+        "targeted_model": ("correction", "targeted"),
+        "full_review": ("correction", "full_review"),
+        "manual": ("manual_annotation", None),
+    }[workflow]
+    box = {
+        "pred_id": 0,
+        "class_name": "car",
+        "xyxy": [10.0, 10.0, 50.0, 40.0],
+        "p_delete": 0.1,
+        "p_resize_given_keep": 0.8,
+        "p_relabel_given_keep": 0.0,
+        "targeted_flag": True,
+        "suggested_action": "check_resize",
+    }
+    quiet = {**box, "pred_id": 1, "targeted_flag": False, "suggested_action": "keep"}
+    return {
+        "image_id": "img-1",
+        "image": {"width": 1280, "height": 720},
+        "decision": {
+            "internal_workflow": workflow,
+            "decision": decision[0],
+            "correction_sub_mode": decision[1],
+        },
+        "boxes": [box, quiet],
+        "missing": {
+            "regions": [
+                {
+                    "region_key": 0,
+                    "xyxy": [0, 0, 64, 64],
+                    "expected_objects": 0.4,
+                    "targeted_flag": True,
+                },
+                {
+                    "region_key": 1,
+                    "xyxy": [100, 0, 164, 64],
+                    "expected_objects": 0.1,
+                    "targeted_flag": False,
+                },
+            ],
+            "candidates": [
+                {"pred_id": 7, "xyxy": [5, 5, 9, 9], "p_missing": 0.6, "targeted_flag": False}
+            ],
+        },
+    }
+
+
+def test_configured_project_is_the_simulated_sandbox(settings) -> None:
+    assert settings.sandbox_project_name.endswith("SIMULATED")
+    assert settings.region_label.startswith("alce_")
+    assert all(name.startswith("alce_") for name in settings.metadata_attributes)
+
+
+def test_task_content_follows_the_locked_workflow(settings) -> None:
+    quick = plan_task(_payload("quick_review"), settings, "m", 0.5)
+    assert len(quick.boxes) == 2 and not quick.regions
+    assert {box["flag"] for box in quick.boxes} == {"none"}
+    targeted = plan_task(_payload("targeted_model"), settings, "m", 0.5)
+    assert [box["flag"] for box in targeted.boxes] == ["check_resize", "none"]
+    assert [region["key"] for region in targeted.regions] == [0]  # targeted-flagged only
+    full = plan_task(_payload("full_review"), settings, "m", 0.5)
+    assert [box["flag"] for box in full.boxes] == ["check_resize", "none"]
+    assert {(r["source"], r["key"]) for r in full.regions} == {
+        ("missing_region", 0),
+        ("missing_region", 1),
+        ("missing_candidate", 7),
+    }
+    manual = plan_task(_payload("manual"), settings, "m", 0.5)
+    assert manual.preview()["empty_task"] and manual.decision == "manual_annotation"
+
+
+def test_task_name_is_stable_per_image_workflow_and_model(settings) -> None:
+    first = task_name(settings, "b1/x y", "full_review", "24aafedd")
+    assert first == task_name(settings, "b1/x y", "full_review", "24aafedd")
+    assert "/" not in first and " " not in first
+    with pytest.raises(ValueError):
+        task_name(settings, "a", "accept", "m")
+
+
+def test_schema_changes(settings) -> None:
+    bare = {name: [] for name in BDD_CLASSES}
+    changes = schema_changes(bare, settings)
+    assert not schema_is_ready(changes) and changes["region_label_to_add"]
+    assert len(changes["box_attributes_to_add"]) == len(BDD_CLASSES)
+    ready = {
+        name: [settings.box_flag_attribute, settings.error_probability_attribute]
+        for name in BDD_CLASSES
+    }
+    ready[settings.region_label] = [
+        settings.region_source_attribute,
+        settings.expected_objects_attribute,
+    ]
+    assert schema_is_ready(schema_changes(ready, settings))
+    assert schema_changes({**ready, "dog": []}, settings)["unexpected_labels"] == ["dog"]
+
+
+EXPORT = """<annotations><version>1.1</version><meta><project><labels>
+<label><name>car</name><attributes><attribute><name>alce_flag</name></attribute>
+<attribute><name>alce_error_probability</name></attribute></attributes></label>
+<label><name>alce_check_region</name><attributes><attribute><name>alce_source</name></attribute>
+</attributes></label></labels></project></meta>
+<image id="0" name="img-1.jpg" width="1280" height="720">
+<box label="car" xtl="10.00" ytl="10.00" xbr="50.00" ybr="40.00" occluded="0">
+<attribute name="alce_flag">check_resize</attribute>
+<attribute name="alce_error_probability">0.7200</attribute></box>
+<box label="alce_check_region" xtl="0" ytl="0" xbr="64" ybr="64" occluded="0">
+<attribute name="alce_source">missing_region</attribute></box>
+</image></annotations>"""
+
+
+def test_final_export_has_no_alce_metadata(settings) -> None:
+    assert contains_alce_metadata(EXPORT, settings)
+    final = strip_alce_metadata(EXPORT, settings)
+    assert not contains_alce_metadata(final, settings)
+    boxes = read_cvat_image_annotations(final)
+    assert boxes["class_name"].tolist() == ["car"]
+    assert boxes[["x1", "y1", "x2", "y2"]].iloc[0].tolist() == [10.0, 10.0, 50.0, 40.0]
+
+
+def test_version_compatibility() -> None:
+    assert version_compatible("2.74.1", "2.74.1")
+    assert version_compatible("2.74.1", "2.74.0")
+    assert not version_compatible("2.74.1", "2.40.0")
+
+
+class FakeTask:
+    def __init__(self, task_id: int, name: str) -> None:
+        self.id, self.name, self.size, self.status = task_id, name, 0, "annotation"
+        self.shapes: list = []
+        self.frame_names: list[str] = []
+
+    def upload_data(self, paths, resource_type, params) -> None:
+        self.frame_names = [Path(p).name for p in paths]
+        self.size = len(paths)
+
+    def get_meta(self):
+        return SimpleNamespace(frames=[SimpleNamespace(name=n) for n in self.frame_names])
+
+    def get_annotations(self):
+        return SimpleNamespace(shapes=self.shapes, tags=[], tracks=[])
+
+    def update_annotations(self, request) -> None:
+        self.shapes += list(request.shapes)
+
+    def get_labels(self):
+        return FakeProject.LABELS
+
+    def get_jobs(self):
+        return [SimpleNamespace(id=1, stage="annotation", state="new")]
+
+
+def _label(index: int, name: str, attributes: list[str]):
+    return SimpleNamespace(
+        id=index,
+        name=name,
+        attributes=[SimpleNamespace(id=index * 10 + k, name=a) for k, a in enumerate(attributes)],
+    )
+
+
+class FakeProject:
+    LABELS: list = []
+
+    def __init__(self, name: str) -> None:
+        self.id, self.name, self.tasks = 6, name, []
+
+    def get_labels(self):
+        return FakeProject.LABELS
+
+    def get_tasks(self):
+        return self.tasks
+
+
+class FakeClient:
+    def __init__(self, project: FakeProject) -> None:
+        self.project = project
+        self.projects = SimpleNamespace(list=lambda: [project])
+        self.tasks = SimpleNamespace(create=self._create, retrieve=self._retrieve)
+        self.api_map = SimpleNamespace(host="http://localhost:8080")
+
+    def _create(self, spec):
+        task = FakeTask(100 + len(self.project.tasks), spec.name)
+        self.project.tasks.append(task)
+        return task
+
+    def _retrieve(self, task_id):
+        return next(task for task in self.project.tasks if task.id == task_id)
+
+
+def test_task_creation_is_idempotent_and_refuses_other_projects(settings, tmp_path) -> None:
+    pytest.importorskip("cvat_sdk")
+    FakeProject.LABELS = [
+        _label(i + 1, name, [settings.box_flag_attribute, settings.error_probability_attribute])
+        for i, name in enumerate(BDD_CLASSES)
+    ] + [
+        _label(
+            99,
+            settings.region_label,
+            [settings.region_source_attribute, settings.expected_objects_attribute],
+        )
+    ]
+    image = tmp_path / "img-1.jpg"
+    image.write_bytes(b"x")
+    project = FakeProject(settings.sandbox_project_name)
+    sandbox = SandboxCvat(FakeClient(project), settings)
+    plan = plan_task(_payload("targeted_model"), settings, "m", 0.5)
+    first = sandbox.create_task(plan, image)
+    second = sandbox.create_task(plan, image)
+    assert first["created"] and first["shapes_imported"] == 3  # 2 boxes + 1 region
+    assert not second["created"] and second["shapes_imported"] == 0
+    assert second["task_id"] == first["task_id"] and len(project.tasks) == 1
+    assert len(project.tasks[0].shapes) == 3
+    other = SandboxCvat(FakeClient(FakeProject("my-real-project")), settings)
+    with pytest.raises(PermissionError):
+        other.create_task(plan, image)

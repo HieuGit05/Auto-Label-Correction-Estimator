@@ -1955,16 +1955,58 @@ def v5_serve(
     device: Annotated[
         str, typer.Option(help="cpu (deterministic, recommended by the P6.1 parity) or cuda")
     ] = "cpu",
+    cvat_write: Annotated[
+        bool, typer.Option(help="allow task creation / export in the SIMULATED sandbox")
+    ] = False,
 ) -> None:
-    """P6: V5 API (/v5/health, /v5/predict, /v5/images, /v5/demo-cases, /v5/report) with the
-    locked P5 pipeline; verifies the serving manifest at start-up."""
+    """P6: V5 API (/v5/health, /v5/predict, /v5/images, /v5/demo-cases, /v5/report, /v5/cvat)
+    with the locked P5 pipeline; verifies the serving manifest at start-up."""
     import uvicorn
 
     from alce.service.v5_api import V5Service, create_v5_app
 
     if host not in ("127.0.0.1", "localhost", "::1"):
         raise typer.BadParameter("The V5 demo API serves BDD images: use a loopback host.")
-    uvicorn.run(create_v5_app(lambda: V5Service.from_artifacts(device)), host=host, port=port)
+    uvicorn.run(
+        create_v5_app(lambda: V5Service.from_artifacts(device, cvat_write)), host=host, port=port
+    )
+
+
+@app.command("v5-cvat-check")
+def v5_cvat_check() -> None:
+    """P6: read-only CVAT preflight (server / SDK versions, authentication, sandbox project,
+    labels, alce_* schema, import / export formats). Sends GET requests only."""
+    from alce.annotation.v5_cvat_commands import run_preflight
+
+    report = run_preflight()
+    shown = {k: v for k, v in report.items() if k not in ("sandbox_tasks",)}
+    typer.echo(json.dumps(shown, indent=1))
+
+
+@app.command("v5-cvat-sandbox-schema")
+def v5_cvat_sandbox_schema(
+    apply: Annotated[bool, typer.Option(help="write the change (team-lead approval)")] = False,
+) -> None:
+    """P6: add the alce_* attributes and the alce_check_region label to the SIMULATED sandbox
+    project (labels are added only). Without --apply only the needed change is shown."""
+    from alce.annotation.v5_cvat_commands import run_apply_schema, run_preflight
+
+    if not apply:
+        typer.echo(json.dumps(run_preflight().get("schema_changes"), indent=1))
+        return
+    typer.echo(json.dumps(run_apply_schema(), indent=1))
+
+
+@app.command("v5-cvat-round-trip")
+def v5_cvat_round_trip(
+    device: Annotated[str, typer.Option(help="device of the serving engine")] = "cpu",
+) -> None:
+    """P6: real round-trip in the SIMULATED sandbox: one task per routed workflow, export,
+    coordinate / class comparison, idempotency and removal of alce_* metadata."""
+    from alce.annotation.v5_cvat_commands import run_round_trip
+
+    report = run_round_trip(device)
+    typer.echo(json.dumps({"passed": report["passed"], "workflows": list(report["results"])}))
 
 
 for _registered in app.registered_commands:
