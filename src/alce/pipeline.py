@@ -2000,6 +2000,16 @@ def v5_review(
     typer.echo(json.dumps(run_review(steps), indent=1))
 
 
+@app.command("v5-qc-feasibility")
+def v5_qc_feasibility() -> None:
+    """Quality-constrained decision, feasibility stage (exploratory; cal-B + estimator_val):
+    writes experiments/v5/qc/feasibility.json. final_test is not read."""
+    from alce.object_errors.quality_constrained import run_feasibility
+
+    report = run_feasibility()
+    typer.echo(json.dumps(sorted(report["targets"]), indent=1))
+
+
 @app.command("v5-cvat-check")
 def v5_cvat_check() -> None:
     """P6: read-only CVAT preflight (server / SDK versions, authentication, sandbox project,

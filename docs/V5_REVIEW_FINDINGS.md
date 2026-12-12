@@ -164,3 +164,36 @@ So sánh "tiết kiệm" hiện tại là so các đầu ra khác chất lượn
 - Mọi kết luận về "thời gian" đều nằm **bên trong mô hình chi phí**. Cả hai phía dự đoán và "thực" đều dùng cùng luật phát hiện, cùng anchor và cùng đơn giá.
 - Manual được giả định vẽ box hoàn hảo. Giả định này nghiêng có lợi cho Manual ở phân tích cùng chất lượng.
 - GT BDD có thiếu nhãn (audit P4). Một phần "lỗi" và "vật sót" là lỗi của GT.
+
+## Giai đoạn khả thi: quyết định theo mục tiêu chất lượng (`v5-qc-1`)
+
+- **Phạm vi.** Exploratory. Hiệu chỉnh trên cal-B, đánh giá trên estimator_val. Không train, không đọc final_test.
+- **Chạy lại.** Cấu hình `configs/v5/quality_constrained.yaml`; lệnh `alce v5-qc-feasibility`; kết quả `experiments/v5/qc/feasibility.json`.
+
+### Cách làm
+
+- **Menu phương án cho mỗi ảnh:** 513 phương án gồm:
+  - duyệt đồng đều (thời gian quét × thời gian kiểm mỗi box);
+  - duyệt có dẫn hướng bằng top-R vùng B2;
+  - Manual (thời gian quét).
+- **Quy tắc phát hiện (E3)** dùng chung cho dự đoán và đánh giá: kiểm vùng giúp mọi vật sót có tâm nằm trong vùng; không còn "kiểm ứng viên miễn phí".
+- **Lựa chọn:** mỗi ảnh chọn phương án có W + μ·R nhỏ nhất. μ được chọn trên cal-B để đạt mục tiêu chất lượng, theo hai cách:
+  - điểm: tỉ lệ lỗi trên cal-B ≤ mục tiêu;
+  - bảo thủ: cận trên bootstrap 95% ≤ mục tiêu.
+
+### Workload trung bình trên estimator_val (s mô phỏng)
+
+| Mục tiêu | Một phương án cho mọi ảnh | Oracle từng ảnh (cận trên) | ALCE khóa, μ điểm | ALCE khóa, μ bảo thủ | Head A oracle | Oracle toàn bộ | Rẻ toàn bộ |
+|---|---|---|---|---|---|---|---|
+| 5% | 182,9 | 139,0 | 159,4 (lỗi 5,14%) | 169,1 (4,60%) | 153,5 | 146,3 | 167,7 |
+| 10% | 114,1 | 90,2 | 101,3 (9,85%) | 101,3 | 100,8 | 95,3 | 105,5 |
+| 2% | 285,6* | 195,6 | 228,9 (2,12%) | 237,5 (1,84%) | 222,6 | 213,3 | 239,9 |
+
+\* Phương án cố định tốt nhất chọn trên cal-B. Trên estimator_val, Manual quét 90 s là phương án cố định tốt nhất (270,1 s).
+
+### Nhận định
+
+- **Lợi ích của quyết định từng ảnh, đo trên GT:** 21–28% so với một phương án cho mọi ảnh.
+- **Estimator hiện tại, không train lại,** thu được khoảng 53% lợi ích đó.
+- **Thông tin chính xác hơn giờ cho kết quả tốt hơn** (oracle toàn bộ thu 79–83% lợi ích). Head A có đóng góp thật, nhất là để nhận diện ảnh nên gán từ đầu.
+- **Ngoại lệ:** số đếm B2 oracle vẫn kém bản khóa ở mục tiêu 5%.

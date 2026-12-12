@@ -1,0 +1,34 @@
+# ALCE V5 quality-constrained decision, feasibility stage (exploratory; team-lead approval
+# 2026-12-13). Development / calibration on cal-B, evaluation on estimator_val; final_test is not
+# read. No training; locked heads, calibration maps and the P5 results are unchanged. Every second
+# is a simulated cost of the V5 workflow model. Written before any result of this stage.
+version: v5-qc-1
+seed: 42
+exploratory: true
+output: v5/qc
+bootstrap: {resamples: 2000, seed: 42}
+
+# Dataset-level target: severity-weighted residual errors / severity-weighted GT objects.
+weighted_error_rate_targets: [0.05, 0.10, 0.02]     # first = primary
+calibration_confidence: 0.95     # conservative calibration: bootstrap upper bound <= target
+lagrange_multiplier_grid: {minimum: 0.01, maximum: 10000.0, points: 160}
+
+# Option menu per image (discrete workflows x efforts). One detection rule for the predicted and
+# the realized side: a box error is found by a box check of `check` seconds; an unboxed object by
+# a search of `search` seconds over the image, or, when its centre lies in one of the image's top
+# `regions` B2 regions (ranked by expected objects, GT-free), by search + region_seconds / area of
+# the smallest such region. Workload = search + check x pre-labels + region_seconds x regions used
+# + correction of the errors found. Manual = search + create x objects found (drawn box correct).
+menu:
+  search_seconds: [3, 5, 8, 12, 20, 30, 45, 60, 90, 120, 180, 240]
+  box_check_seconds: [0.5, 1, 2, 4, 8, 12]
+  region_counts: [3, 5, 10]
+  region_seconds: [3, 6]
+  manual_search_seconds: [20, 30, 45, 60, 90, 120, 180, 240, 360]
+  # display mapping to the three decisions
+  quick_review_maximum_search_seconds: 12
+  quick_review_maximum_box_check_seconds: 1
+
+# Information ladder (stand-ins of the review ablation, everything else unchanged)
+variants: ["locked", "head_a=confidence", "head_a=oracle", "b1=oracle", "b2=oracle_count",
+           "oracle_all", "cheap_all (head_a=confidence, b1=confidence, b2=constant_mean)"]
