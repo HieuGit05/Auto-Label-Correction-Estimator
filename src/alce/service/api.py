@@ -11,7 +11,6 @@ that `alce evaluate` and `alce sensitivity` already wrote.
 
 from __future__ import annotations
 
-import io
 import json
 import re
 import tempfile
@@ -23,20 +22,16 @@ from uuid import uuid4
 
 import pandas as pd
 from fastapi import FastAPI, File, Form, HTTPException, UploadFile
-from PIL import Image, ImageOps, UnidentifiedImageError
 
 from alce.service.inference import InferenceEngine
 from alce.service.schema import BinaryPrediction
+from alce.service.uploads import (
+    read_uploaded_image,
+    safe_image_id,
+    write_normalized_image,
+)
 
-MAXIMUM_UPLOAD_BYTES = 25 * 1024 * 1024
-IMAGE_FORMATS = {"JPEG": ".jpg", "PNG": ".png"}
 SplitWithReport = Literal["final_test", "estimator_val", "calibration"]
-
-
-def safe_image_id(file_name: str | None, fallback: str) -> str:
-    stem = Path(file_name or "").stem
-    cleaned = re.sub(r"[^A-Za-z0-9_.-]", "_", stem)[:80]
-    return cleaned or fallback
 
 
 def read_metrics(experiments_directory: Path, split: str) -> dict:
@@ -138,18 +133,7 @@ def create_app(
     def predict_upload(
         image: UploadFile, image_id: str | None, cost_profile: str | None, web_id: str | None = None
     ) -> dict:
-        content = image.file.read(MAXIMUM_UPLOAD_BYTES + 1)
-        if len(content) > MAXIMUM_UPLOAD_BYTES:
-            raise HTTPException(413, "image larger than 25 MB")
-        try:
-            with Image.open(io.BytesIO(content)) as opened:
-                image_format = opened.format
-                size = opened.size
-                opened.verify()
-        except (UnidentifiedImageError, OSError) as error:
-            raise HTTPException(400, "not a readable image") from error
-        if image_format not in IMAGE_FORMATS:
-            raise HTTPException(415, f"only JPEG or PNG, got {image_format}")
+        validated = read_uploaded_image(image)
         engine: InferenceEngine = state["engine"]
         if image_id and not re.fullmatch(r"[A-Za-z0-9_.-]{1,80}", image_id):
             raise HTTPException(400, "invalid image_id")
@@ -157,15 +141,7 @@ def create_app(
         with tempfile.TemporaryDirectory() as directory:
             # PIL statistics, detector, browser and CVAT must share the same pixel axes.
             # Leave ordinary files byte-for-byte intact. Normalize only oriented inputs.
-            with Image.open(io.BytesIO(content)) as decoded:
-                if decoded.getexif().get(274, 1) in (2, 3, 4, 5, 6, 7, 8):
-                    normalized = ImageOps.exif_transpose(decoded).convert("RGB")
-                    size = normalized.size
-                    path = Path(directory) / "image.png"
-                    normalized.save(path)
-                else:
-                    path = Path(directory) / ("image" + IMAGE_FORMATS[image_format])
-                    path.write_bytes(content)
+            path, size = write_normalized_image(validated, Path(directory))
             try:
                 answer = engine.predict(path, identifier, cost_profile)
             except (KeyError, FileNotFoundError) as error:

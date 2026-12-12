@@ -1,0 +1,516 @@
+"""V5 P6 API: the locked object-centric pipeline for one image (`alce v5-serve`).
+
+    GET  /v5/health                     engine, manifest and artifact versions
+    POST /v5/predict                    upload -> YOLO26s -> locked pipeline (Inference Mode)
+    GET  /v5/images                     final_test images with GT-free P5 predictions (paged)
+    GET  /v5/images/{id}?evaluation=    one final_test image (cached P5 detector output); with
+                                        evaluation=true a GT-derived block is attached AFTER the
+                                        inference answer is complete (Evaluation Mode)
+    GET  /v5/images/{id}/file           the image file (final_test or an upload)
+    GET  /v5/demo-cases                 P5 demo cases (success and failure, unfiltered)
+    GET  /v5/report                     the P5 final evaluation report (met and unmet criteria)
+
+Inference never reads ground truth. Evaluation Mode reads the P5 outputs and the final_test
+supervision tables through `final_test_access` for display only; nothing is tuned. Every
+second is a simulated annotation cost estimate, never a measured human annotation time.
+"""
+
+from __future__ import annotations
+
+import copy
+import json
+import re
+import threading
+from collections import OrderedDict
+from collections.abc import Callable
+from contextlib import asynccontextmanager
+from pathlib import Path
+from typing import Annotated
+from uuid import uuid4
+
+import numpy as np
+import pandas as pd
+from fastapi import FastAPI, File, HTTPException, Query, UploadFile
+from fastapi.responses import FileResponse
+
+from alce.service.uploads import read_uploaded_image, write_normalized_image
+
+UPLOAD_PREFIX = "upload-"
+IMAGE_ID_PATTERN = re.compile(r"[A-Za-z0-9_.-]{1,96}")
+BDD_IMAGE_SIZE = (1280, 720)
+CACHE_SIZE = 64
+OPERATIONS = {
+    "add": "observed__add_count",
+    "delete": "observed__delete_count",
+    "resize": "observed__resize_count",
+    "relabel": "observed__relabel_count",
+    "duplicate": "observed__duplicate_count",
+    "ground_truth_objects": "observed__ground_truth_count",
+}
+WORKFLOW_QUANTITIES = (
+    "annotation_workload",
+    "residual_errors",
+    "residual_critical_errors",
+    "decision_objective",
+)
+CATALOG_COLUMNS = [
+    "image_id",
+    "prelabel_count",
+    "decision",
+    "correction_sub_mode",
+    "route__cost_sensitive",
+    "predicted_effort_score",
+    "predicted_effort_level_original",
+    "predicted_correction_cost",
+]
+DEMO_GROUPS_ADDED_IN_P6 = ("sparse_good",)
+
+
+def _number(value) -> float | None:
+    if value is None or (isinstance(value, float) and not np.isfinite(value)):
+        return None
+    if isinstance(value, int | float | np.number):
+        value = float(value)
+        return round(value, 6) if np.isfinite(value) else None
+    return None
+
+
+def _text(value) -> str | None:
+    return None if value is None or (isinstance(value, float) and np.isnan(value)) else str(value)
+
+
+class P5Data:
+    """Lazy, cached access to the P5 artifacts, the cached final_test detector output and (for
+    Evaluation Mode only) the final_test GT tables."""
+
+    def __init__(self, experiments: Path) -> None:
+        self.directory = Path(experiments) / "v5" / "p5"
+        self._lock = threading.RLock()  # loaders may read other cached tables
+        self._values: dict = {}
+
+    def _cached(self, name: str, loader: Callable):
+        with self._lock:
+            if name not in self._values:
+                self._values[name] = loader()
+            return self._values[name]
+
+    def per_image(self) -> pd.DataFrame:
+        return self._cached(
+            "per_image",
+            lambda: pd.read_parquet(self.directory / "per_image_final_test.parquet").set_index(
+                "image_id"
+            ),
+        )
+
+    def demo(self) -> dict:
+        return self._cached(
+            "demo",
+            lambda: json.loads((self.directory / "demo_cases.json").read_text(encoding="utf-8")),
+        )
+
+    def report(self) -> dict:
+        return self._cached(
+            "report",
+            lambda: json.loads(
+                (self.directory / "final_evaluation_report.json").read_text(encoding="utf-8")
+            ),
+        )
+
+    def manifest(self) -> pd.DataFrame:
+        from alce.object_errors.commands import _read_manifest
+
+        return self._cached("manifest", lambda: _read_manifest().set_index("image_id"))
+
+    def predictions(self) -> pd.DataFrame:
+        from alce.object_errors.commands import FINAL_TEST
+        from alce.pipeline import load_predictions
+
+        return self._cached("predictions", lambda: load_predictions(FINAL_TEST))
+
+    def membership(self) -> pd.DataFrame:
+        from alce.configuration import load_configuration
+        from alce.object_errors.final_evaluation import _project_root
+
+        source = load_configuration("v5/p5_amendments")["amendments"][
+            "challenge_membership_source"
+        ]["file"]
+        return self._cached("membership", lambda: pd.read_parquet(_project_root() / source))
+
+    def evaluation_tables(self) -> dict:
+        """final_test supervision tables and GT boxes (offline evaluation display only)."""
+        from alce.object_errors.commands import (
+            FINAL_TEST,
+            _read_ground_truth,
+            final_test_access,
+            load_supervision_tables,
+        )
+
+        def load() -> dict:
+            with final_test_access("P6 Evaluation Mode display (read-only, nothing tuned)"):
+                tables = load_supervision_tables(FINAL_TEST)
+            ids = set(self.per_image().index)
+            truth = _read_ground_truth()
+            return {
+                "prelabel_errors": tables["prelabel_errors"],
+                "missing_objects": tables["missing_objects"],
+                "ground_truth": truth[truth["image_id"].isin(ids)],
+            }
+
+        return self._cached("evaluation_tables", load)
+
+    def has_image(self, image_id: str) -> bool:
+        return image_id in self.per_image().index
+
+    def image_path(self, image_id: str) -> Path:
+        from alce.object_errors.commands import local_image_path
+
+        return local_image_path(self.manifest().loc[image_id, "path"])
+
+    def image_size(self, image_id: str) -> tuple[int, int]:
+        row = self.manifest().loc[image_id]
+        return int(row["width"]), int(row["height"])
+
+
+def evaluation_block(data: P5Data, image_id: str, decisions: dict) -> dict:
+    """GT-derived comparison of one final_test image, built from the locked P5 run."""
+    from alce.data.schema import bdd_class_name
+
+    row = data.per_image().loc[image_id]
+    tables = data.evaluation_tables()
+    errors = tables["prelabel_errors"]
+    errors = errors[errors["image_id"] == image_id]
+    missing = tables["missing_objects"]
+    missing_keys = set(missing.loc[missing["image_id"] == image_id, "gt_box_index"].astype(int))
+    truth = tables["ground_truth"]
+    truth = truth[truth["image_id"] == image_id].sort_values("box_index")
+    membership = data.membership()
+    groups = sorted(
+        membership.loc[
+            (membership["image_id"] == image_id) & (membership["variant_id"] == "natural"),
+            "group",
+        ].unique()
+    )
+    route = str(row["route__cost_sensitive"])
+    oracle = str(row["route__oracle"])
+
+    def realized(workflow: str, quantity: str):
+        column = f"realized__{workflow}__{quantity}"
+        return _number(row[column]) if column in row.index else None
+
+    def true_kind(box: pd.Series) -> str:
+        if bool(box["needs_delete"]):
+            return "duplicate" if bool(box["is_duplicate"]) else "delete"
+        kinds = [k for k in ("resize", "relabel") if bool(box[f"needs_{k}"])]
+        return "+".join(kinds) if kinds else "correct"
+
+    return {
+        "ground_truth_derived": True,
+        "source": "locked P5 run on final_test (experiments/v5/p5) and final_test GT tables",
+        "challenge_groups": groups,
+        "operations": {
+            name: _number(row[column]) for name, column in OPERATIONS.items() if column in row
+        },
+        "effort": {
+            "effort_score": _number(row["observed_effort_score"]),
+            "level": _text(row["observed_effort_level"]),
+            "correction_ratio": _number(row["observed_correction_ratio"]),
+        },
+        "correction_cost": _number(row["realized__correction_cost"]),
+        "prediction_quality_score": _number(row["observed__prediction_quality_score"]),
+        "workflows": [
+            {
+                "workflow": workflow,
+                **{quantity: realized(workflow, quantity) for quantity in WORKFLOW_QUANTITIES},
+            }
+            for workflow in ("quick_review", "targeted_model", "full_review", "manual")
+        ],
+        "decision": {
+            "recommended_workflow": route,
+            "oracle_workflow": oracle,
+            "oracle_decision": decisions.get(oracle),
+            "realized_objective_recommended": realized(route, "decision_objective"),
+            "realized_objective_oracle": realized(oracle, "decision_objective"),
+            "regret": _number(
+                row[f"realized__{route}__decision_objective"]
+                - row[f"realized__{oracle}__decision_objective"]
+            ),
+            "realized_residual_critical_errors_recommended": realized(
+                route, "residual_critical_errors"
+            ),
+        },
+        "boxes": [
+            {
+                "pred_id": int(box["pred_id"]),
+                "true_kind": true_kind(box),
+                "is_matched": bool(box["is_matched"]),
+                "iou": _number(box["iou"]),
+                "ground_truth_class": None
+                if pd.isna(box["gt_class_id"])
+                else bdd_class_name(int(box["gt_class_id"])),
+            }
+            for _, box in errors.sort_values("pred_id").iterrows()
+        ],
+        "ground_truth_boxes": [
+            {
+                "box_index": int(box["box_index"]),
+                "class_name": bdd_class_name(int(box["class_id"])),
+                "xyxy": [_number(box[c]) for c in ("x1", "y1", "x2", "y2")],
+                "missed_by_prelabels": int(box["box_index"]) in missing_keys,
+            }
+            for _, box in truth.iterrows()
+        ],
+    }
+
+
+class V5Service:
+    """Pipeline, detector and data, shared by every request (one image at a time)."""
+
+    def __init__(self, pipeline, detector, data: P5Data, uploads: Path, health: dict) -> None:
+        self.pipeline = pipeline
+        self.detector = detector
+        self.data = data
+        self.uploads = Path(uploads)
+        self.health = health
+        self._lock = threading.Lock()
+        self._cache: OrderedDict[str, dict] = OrderedDict()
+
+    @classmethod
+    def from_artifacts(cls, device: str = "cpu") -> V5Service:
+        from alce.configuration import resolve_path
+        from alce.detectors.infer import PredictionSettings, YoloDetector
+        from alce.object_errors.inference_engine import LockedPipeline, read_serving_manifest
+        from alce.object_errors.serving_artifacts import verify_serving_manifest
+        from alce.service.inference import yolo_device_of
+
+        manifest = read_serving_manifest()
+        verified = verify_serving_manifest(manifest)
+        pipeline = LockedPipeline.from_artifacts(device, manifest["region_grid"])
+        weights = resolve_path("models") / "detector" / "yolo26s_bdd" / "weights" / "best.pt"
+        detector = YoloDetector(
+            weights, PredictionSettings.from_configuration(), yolo_device_of(device)
+        )
+        health = {
+            "schema_version": "v5-serving-1",
+            "device": device,
+            "detector_version": detector.detector_version,
+            "manifest_git_commit": manifest["git_commit"],
+            "final_protocol_sha256": manifest["final_protocol_sha256"],
+            "verified_files": verified["verified_files"],
+            "region_grid": manifest["region_grid"],
+            "selected_heads": pipeline.locked["selected_heads"],
+            "cost_profile": pipeline.parameters.profile_name,
+            "penalty_factor_lambda": pipeline.parameters.penalty_factor,
+        }
+        return cls(
+            pipeline,
+            detector,
+            P5Data(resolve_path("experiments")),
+            resolve_path("data") / "derived" / "v5" / "p6" / "uploads",
+            health,
+        )
+
+    # -- inference --
+
+    def analyze(self, predictions: pd.DataFrame, image_id: str, size: tuple[int, int]) -> dict:
+        from alce.object_errors.inference_engine import image_payload
+
+        sizes = pd.DataFrame({"image_id": [image_id], "width": [size[0]], "height": [size[1]]})
+        rows = predictions[predictions["image_id"] == image_id]
+        with self._lock:
+            scored = self.pipeline.score(rows, sizes)
+            payload = image_payload(self.pipeline, scored, image_id)
+        payload["image"] = {"width": size[0], "height": size[1]}
+        if tuple(size) != BDD_IMAGE_SIZE:
+            payload["input_note"] = (
+                f"image size {size[0]} x {size[1]} differs from the BDD100K training size "
+                "1280 x 720; the locked heads were not validated on other sizes"
+            )
+        return payload
+
+    def predict_upload(self, image: UploadFile) -> dict:
+        validated = read_uploaded_image(image)
+        upload_id = UPLOAD_PREFIX + uuid4().hex
+        directory = self.uploads / upload_id
+        directory.mkdir(parents=True)
+        path, size = write_normalized_image(validated, directory)
+        with self._lock:
+            predictions = self.detector([path], [upload_id])[0]
+        payload = self.analyze(predictions, upload_id, size)
+        payload["source"] = {
+            "kind": "upload",
+            "detector_version": self.detector.detector_version,
+            "detector_run": "live",
+        }
+        predictions.to_parquet(directory / "predictions.parquet", index=False)
+        (directory / "payload.json").write_text(json.dumps(payload), encoding="utf-8")
+        return payload
+
+    def bdd_image(self, image_id: str, evaluation: bool) -> dict:
+        if not self.data.has_image(image_id):
+            raise KeyError(image_id)
+        payload = self._cache.get(image_id)
+        if payload is None:
+            payload = self.analyze(
+                self.data.predictions(), image_id, self.data.image_size(image_id)
+            )
+            predictions = self.data.predictions()
+            versions = predictions.loc[predictions["image_id"] == image_id, "detector_version"]
+            payload["source"] = {
+                "kind": "final_test",
+                "detector_version": None if versions.empty else str(versions.iloc[0]),
+                "detector_run": "cached P5 detector output (same rows the P5 evaluation used)",
+            }
+            self._cache[image_id] = payload
+            while len(self._cache) > CACHE_SIZE:
+                self._cache.popitem(last=False)
+        payload = copy.deepcopy(payload)
+        if evaluation:
+            # appended after the inference answer is complete: nothing above reads GT
+            payload["mode"] = "evaluation"
+            payload["evaluation"] = evaluation_block(self.data, image_id, self.pipeline.decisions)
+        return payload
+
+    def upload(self, upload_id: str) -> dict:
+        path = self.uploads / upload_id / "payload.json"
+        if not path.is_file():
+            raise KeyError(upload_id)
+        return json.loads(path.read_text(encoding="utf-8"))
+
+    def image_file(self, image_id: str) -> Path:
+        if image_id.startswith(UPLOAD_PREFIX):
+            files = sorted((self.uploads / image_id).glob("image.*"))
+            if not files:
+                raise KeyError(image_id)
+            return files[0]
+        if not self.data.has_image(image_id):
+            raise KeyError(image_id)
+        path = self.data.image_path(image_id)
+        if not path.is_file():
+            raise FileNotFoundError(path.name)
+        return path
+
+    # -- research views --
+
+    def catalog(self, decision: str | None, offset: int, limit: int) -> dict:
+        frame = self.data.per_image().reset_index()[CATALOG_COLUMNS]
+        if decision:
+            frame = frame[frame["decision"] == decision]
+        page = frame.sort_values("image_id").iloc[offset : offset + limit]
+        return {
+            "total": len(frame),
+            "offset": offset,
+            "items": json.loads(page.to_json(orient="records")),
+            "note": "GT-free P5 predictions on final_test (locked run, cached detector output)",
+        }
+
+    def demo_cases(self) -> dict:
+        from alce.object_errors.final_evaluation import _cases_of
+
+        demo = copy.deepcopy(self.data.demo())
+        frame = self.data.per_image()
+        membership = self.data.membership()
+        natural = membership[membership["variant_id"] == "natural"]
+        error = (frame["predicted_effort_score"] - frame["observed_effort_score"]).abs()
+        columns = [
+            "observed_effort_score",
+            "predicted_effort_score",
+            "decision",
+            "route__cost_sensitive",
+            "route__oracle",
+            "observed__ground_truth_count",
+            "prelabel_count",
+            "realized__correction_cost",
+            "predicted_correction_cost",
+        ]
+        added = {}
+        for group in DEMO_GROUPS_ADDED_IN_P6:
+            if group in demo["groups"]:
+                continue
+            mask = frame.index.isin(set(natural.loc[natural["group"] == group, "image_id"]))
+            demo["groups"][group] = _cases_of(
+                frame, mask, error, int(demo["rules"]["per_group_cases"]), columns
+            )
+            added[group] = int(mask.sum())
+        demo["added_in_p6"] = {
+            "groups": added,
+            "note": (
+                "Groups missing from the P5 demo list, selected in P6 with the same P5 rule "
+                "(smallest / largest |predicted - observed| effort score) on the P5 outputs."
+            ),
+        }
+        demo["ground_truth_derived"] = True
+        return demo
+
+
+def create_v5_app(service_loader: Callable[[], V5Service]) -> FastAPI:
+    """`service_loader` runs once at start-up (tests pass a service with fake parts)."""
+    state: dict = {}
+
+    @asynccontextmanager
+    async def lifespan(_: FastAPI):
+        state["service"] = service_loader()
+        yield
+        state.clear()
+
+    app = FastAPI(
+        title="ALCE V5 annotation intelligence API",
+        description="Object-centric pre-label error estimation, simulated annotation cost "
+        "estimate and workflow decision for one image (locked P5 pipeline).",
+        lifespan=lifespan,
+    )
+
+    def service() -> V5Service:
+        return state["service"]
+
+    def checked(image_id: str) -> str:
+        if not IMAGE_ID_PATTERN.fullmatch(image_id):
+            raise HTTPException(400, "invalid image_id")
+        return image_id
+
+    @app.get("/v5/health")
+    def health() -> dict:
+        return {"status": "ok", **service().health}
+
+    @app.post("/v5/predict")
+    def predict(image: Annotated[UploadFile, File(description="JPEG or PNG image")]) -> dict:
+        return service().predict_upload(image)
+
+    @app.get("/v5/images")
+    def images(
+        decision: str | None = None,
+        offset: Annotated[int, Query(ge=0)] = 0,
+        limit: Annotated[int, Query(ge=1, le=500)] = 100,
+    ) -> dict:
+        return service().catalog(decision, offset, limit)
+
+    @app.get("/v5/images/{image_id}")
+    def image(image_id: str, evaluation: bool = False) -> dict:
+        image_id = checked(image_id)
+        try:
+            if image_id.startswith(UPLOAD_PREFIX):
+                if evaluation:
+                    raise HTTPException(400, "uploads have no ground truth")
+                return service().upload(image_id)
+            return service().bdd_image(image_id, evaluation)
+        except KeyError as error:
+            raise HTTPException(404, "image not found") from error
+
+    @app.get("/v5/images/{image_id}/file")
+    def image_file(image_id: str):
+        image_id = checked(image_id)
+        try:
+            return FileResponse(service().image_file(image_id))
+        except KeyError as error:
+            raise HTTPException(404, "image not found") from error
+        except FileNotFoundError as error:
+            raise HTTPException(404, "image file is not available locally") from error
+
+    @app.get("/v5/demo-cases")
+    def demo_cases() -> dict:
+        return service().demo_cases()
+
+    @app.get("/v5/report")
+    def report() -> dict:
+        return service().data.report()
+
+    return app

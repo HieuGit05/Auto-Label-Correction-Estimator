@@ -1948,6 +1948,25 @@ def v5_serving_parity(
     typer.echo(json.dumps(summary))
 
 
+@app.command("v5-serve")
+def v5_serve(
+    host: str = "127.0.0.1",
+    port: int = 8000,
+    device: Annotated[
+        str, typer.Option(help="cpu (deterministic, recommended by the P6.1 parity) or cuda")
+    ] = "cpu",
+) -> None:
+    """P6: V5 API (/v5/health, /v5/predict, /v5/images, /v5/demo-cases, /v5/report) with the
+    locked P5 pipeline; verifies the serving manifest at start-up."""
+    import uvicorn
+
+    from alce.service.v5_api import V5Service, create_v5_app
+
+    if host not in ("127.0.0.1", "localhost", "::1"):
+        raise typer.BadParameter("The V5 demo API serves BDD images: use a loopback host.")
+    uvicorn.run(create_v5_app(lambda: V5Service.from_artifacts(device)), host=host, port=port)
+
+
 for _registered in app.registered_commands:
     _name = _registered.name or _registered.callback.__name__.replace("_", "-")
     _registered.callback = timed(_name, _registered.callback)
