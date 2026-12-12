@@ -29,6 +29,7 @@ from alce.configuration import load_configuration, resolve_path
 from alce.object_errors import aggregation_engine as engine
 from alce.object_errors import baselines as b
 from alce.object_errors import decision_policy as policy
+from alce.object_errors.box_rules import apply_box_rules
 from alce.object_errors.commands import (
     _read_ground_truth,
     _read_manifest,
@@ -354,8 +355,8 @@ def run_aggregation(skip_tuning: bool = False) -> dict:
     _log("calibration fitted on cal-A")
     validation_scores = load_scores(VALIDATION)
     validation_tables = load_supervision_tables(VALIDATION)
-    calibrated_b = calibrator.apply(subset(calibration_scores, ids_b))
-    calibrated_val = calibrator.apply(validation_scores)
+    calibrated_b = apply_box_rules(calibrator.apply(subset(calibration_scores, ids_b)), settings)
+    calibrated_val = apply_box_rules(calibrator.apply(validation_scores), settings)
     bins = int(settings["calibration_halves"]["bins"])
     region_targets = {
         name: tables["missing_objects"][

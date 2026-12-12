@@ -7,13 +7,22 @@
 #     estimator_val compares the declared alternatives; then everything is locked,
 #   - anchors, penalty factor and cost profiles come from configs/v5/workflow.yaml and
 #     configs/cost_profiles.yaml unchanged; final_test is never read.
-version: v5-aggregation-2           # P4.1: one declared expansion round of the cal-B search
+version: v5-aggregation-3           # P4.2: Duplicate Rule added to the main pipeline (box_rules)
 seed: 42
 
 selected_heads:
   object_error_head: handcrafted       # models/v5/heads/object_error_head_<name>.joblib
   candidate_head: handcrafted          # models/v5/heads/candidate_head_<name>.joblib
   region_head: without_dinov3          # models/v5/heads/region_head_<name>.pt
+
+# Post-calibration box rules (alce.object_errors.box_rules), applied after the isotonic maps.
+# Duplicate Rule: designed AFTER the P4.1/P4.2 development controlled corruption (not declared
+# beforehand); kept in the main pipeline by team-lead decision (P4.2 review), with its ablation
+# (A vs A+Rule) re-evaluated in P5. It marked 0 natural boxes on estimator_val.
+box_rules:
+  duplicate:
+    enabled: true
+    minimum_iou: 0.95                  # same class; only redundant copies are marked
 
 calibration_halves:
   split: calibration

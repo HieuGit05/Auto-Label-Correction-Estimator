@@ -1846,6 +1846,33 @@ def v5_retake_alignment(
     typer.echo(f"written to {v5_experiment_path('p4_2', 'retake_alignment_report.json')}")
 
 
+@app.command("v5-limit-analyses")
+def v5_limit_analyses(
+    device: Annotated[str, typer.Option(help="torch device for the B2 head")] = "cuda",
+) -> None:
+    """P4.2 limit analyses on the development corruption: effort-score numerator / denominator
+    (GT count oracle, fixed clean reference, E[ADD] / E[DELETE] oracles) and severity
+    numerator / denominator / oracle-input checks. Offline only; the formula is unchanged."""
+    from alce.object_errors.commands import v5_experiment_path
+    from alce.object_errors.limit_analyses import run_limit_analyses
+
+    run_limit_analyses(device)
+    typer.echo(f"written to {v5_experiment_path('p4_2', 'limit_analyses_report.json')}")
+
+
+@app.command("v5-weak-detector")
+def v5_weak_detector(
+    device: Annotated[str, typer.Option(help="torch / ultralytics device")] = "cuda",
+) -> None:
+    """P4.2 S3: the same estimator_val images pre-labelled by the fine-tuned and the original
+    COCO YOLO26s, both scored by the locked pipeline; paired report with group-bootstrap CIs."""
+    from alce.object_errors.commands import v5_experiment_path
+    from alce.object_errors.weak_detector import run_weak_detector
+
+    run_weak_detector(device)
+    typer.echo(f"written to {v5_experiment_path('p4_2', 'weak_detector_report.json')}")
+
+
 for _registered in app.registered_commands:
     _name = _registered.name or _registered.callback.__name__.replace("_", "-")
     _registered.callback = timed(_name, _registered.callback)

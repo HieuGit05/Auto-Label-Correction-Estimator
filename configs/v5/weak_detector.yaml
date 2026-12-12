@@ -1,0 +1,32 @@
+# ALCE V5 P4.2 S3: Weak Detector Test (approved at the S1/S2/S2B review).
+# The same images get pre-labels from two detectors and both go through the locked pipeline
+# (heads, calibration maps, technical settings, Duplicate Rule) unchanged:
+#   fine_tuned  the locked BDD-fine-tuned YOLO26s (stored estimator_val predictions)
+#   pretrained  the original Ultralytics yolo26s.pt (COCO), never trained on BDD
+# Nothing assumes the pretrained detector is worse: its quality is measured against GT first,
+# then true (GT) and predicted effort / errors / residual risk / routes are compared, paired on
+# the same images (group bootstrap). Costs are simulated seconds of the workflow model.
+version: v5-weak-detector-1
+
+# Images: the estimator_val part of the P2 pilot (configs/v5/pilot.yaml: 500 images drawn at
+# random with seed 42, chosen before any S3 result). Used instead of the 600-image corruption
+# sample because only these images are stored locally (no download needed).
+images:
+  pilot_part: estimator_val
+
+pretrained:
+  weights_file: yolo26s.pt              # under paths.pretrained_weights; sha256 checked against
+                                        # configs/detector.yaml pretrained_sha256
+  # COCO -> BDD by class name; COCO has no rider, and only stop signs for traffic signs, so the
+  # pretrained detector cannot produce those (part of what makes it a weak pre-labeller)
+  coco_to_bdd:
+    person: pedestrian
+    bicycle: bicycle
+    car: car
+    motorcycle: motorcycle
+    bus: bus
+    train: train
+    truck: truck
+    traffic light: traffic light
+    stop sign: traffic sign
+# prediction settings (image size, thresholds, maximum detections) come from configs/detector.yaml

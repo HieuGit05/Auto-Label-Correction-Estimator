@@ -408,12 +408,17 @@ def expectation_frame(expectations: pd.DataFrame, parameters) -> pd.DataFrame:
 def score_variants(predictions, variant_sizes, locked, parameters, device: str) -> pd.DataFrame:
     raw = variant_raw_scores(predictions, variant_sizes, locked, device)
     calibrator = HeadCalibration.from_dict(locked["calibration_maps"])
+    from alce.object_errors.box_rules import apply_box_rules
+    from alce.object_errors.head_scoring import aggregation_settings
+
+    settings = aggregation_settings()
     expectations, _ = variant_expectations(
         raw,
         locked_prelabel_scores(raw["prelabel_features"], locked),
         calibrator,
         locked,
         parameters,
+        lambda calibrated: apply_box_rules(calibrated, settings),
     )
     return expectation_frame(expectations, parameters)
 

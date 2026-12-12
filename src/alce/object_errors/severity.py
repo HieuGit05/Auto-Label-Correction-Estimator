@@ -343,14 +343,35 @@ def predicted_quality(
 ) -> pd.Series:
     """GT-free SQS per image (plug-in of expectations, like the predicted PQS). A pre-label row
     may carry `same_group_share` (visual verifier); otherwise the class prior is used."""
+    parts = predicted_quality_parts(
+        calibrated, counts, priors, settings, tolerance_iou, minimum_iou
+    )
+    return parts["severity_quality_score"].rename("predicted_severity_quality")
+
+
+def predicted_quality_parts(
+    calibrated: dict,
+    counts: pd.DataFrame,
+    priors: SeverityPriors,
+    settings: SeveritySettings,
+    tolerance_iou: float,
+    minimum_iou: float,
+) -> pd.DataFrame:
+    """Per image: weighted objects (denominator), weighted errors (numerator) and the SQS of
+    `predicted_quality`, so that numerator and denominator can be checked separately. An
+    `object_weight` column on pre-labels / candidates replaces the inference-time weights: it
+    exists only for the offline oracle analysis (GT weights) and is never set at inference."""
     prelabels = calibrated["prelabels"]
     index = counts.index
-    weight = priors.object_weight(prelabels["class_id"], prelabels["size_bucket"])
-    weight = np.where(
-        np.isin(prelabels["class_id"].to_numpy(int), list(settings.critical_class_ids)),
-        settings.critical,
-        weight,
-    )
+    if "object_weight" in prelabels:  # offline oracle analysis only (never set at inference)
+        weight = prelabels["object_weight"].to_numpy(float)
+    else:
+        weight = priors.object_weight(prelabels["class_id"], prelabels["size_bucket"])
+        weight = np.where(
+            np.isin(prelabels["class_id"].to_numpy(int), list(settings.critical_class_ids)),
+            settings.critical,
+            weight,
+        )
     share = (
         prelabels["same_group_share"].to_numpy(float)
         if "same_group_share" in prelabels
@@ -363,7 +384,11 @@ def predicted_quality(
         weight, location, prelabels["p_relabel_given_keep"].to_numpy(float), factor
     )
     candidates = calibrated["candidates"]
-    candidate_weight = priors.object_weight(candidates["class_id"], candidates["size_bucket"])
+    candidate_weight = (
+        candidates["object_weight"].to_numpy(float)
+        if "object_weight" in candidates
+        else priors.object_weight(candidates["class_id"], candidates["size_bucket"])
+    )
     ids = prelabels["image_id"].to_numpy()
 
     def per_image(values, image_ids) -> pd.Series:
@@ -382,4 +407,11 @@ def predicted_quality(
     objects = per_image(keep * weight, ids) + missing + false_boxes
     errors = missing + per_image(severity, ids) + false_boxes
     score = 1.0 - np.where(objects > 0, errors / objects.where(objects > 0, 1), 0.0)
-    return pd.Series(np.clip(score, 0.0, 1.0), index=index, name="predicted_severity_quality")
+    return pd.DataFrame(
+        {
+            "weighted_objects": objects,
+            "weighted_errors": errors,
+            "severity_quality_score": np.clip(score, 0.0, 1.0),
+        },
+        index=index,
+    )

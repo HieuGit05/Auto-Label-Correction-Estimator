@@ -23,11 +23,7 @@ Training uses natural boxes of estimator_train only (never the corruption genera
             unmatched pre-labels get no target); GT boxes: 1.0
 Heavy dependency (torch) is imported lazily.
 
-Duplicate Rule (designed AFTER the development corruption showed that exact copies are never
-seen in training): among pre-labels of the same class whose IoU >= minimum_iou, the one with
-the highest confidence (then the lowest pred_id) is kept and every other one is marked as a
-redundant duplicate (p_delete = 1, p_duplicate | delete = 1); the kept box is unchanged, so a
-duplicate is paid once, as one DELETE.
+The Duplicate Rule lives in alce.object_errors.box_rules (re-exported here).
 """
 
 from __future__ import annotations
@@ -40,6 +36,11 @@ import pandas as pd
 from alce.data.schema import BDD_CLASSES
 from alce.features.dense_pooling import box_to_cells
 from alce.matching.iou import pairwise_iou
+from alce.object_errors.box_rules import (  # noqa: F401  (re-exported)
+    apply_duplicate_rule,
+    recompute_events,
+    redundant_duplicates,
+)
 
 BACKGROUND = len(BDD_CLASSES)  # content class index 10
 CONTENT_CLASSES = len(BDD_CLASSES) + 1
@@ -297,63 +298,3 @@ def group_folds(groups, folds: int, seed: int) -> np.ndarray:
     unique = np.random.default_rng(seed).permutation(np.unique(groups))
     fold_of_group = {group: position % folds for position, group in enumerate(unique)}
     return np.array([fold_of_group[group] for group in groups])
-
-
-# --- duplicate rule ----------------------------------------------------------------------------
-
-
-def _root(parent: list[int], node: int) -> int:
-    while parent[node] != node:
-        parent[node] = parent[parent[node]]
-        node = parent[node]
-    return node
-
-
-def redundant_duplicates(boxes: pd.DataFrame, minimum_iou: float) -> np.ndarray:
-    """True for every pre-label that is a redundant copy (same class, IoU >= minimum_iou with a
-    box of its cluster) other than the cluster's kept box (highest confidence, then lowest
-    pred_id). `boxes`: image_id, pred_id, class_id, x1..y2, confidence."""
-    result = np.zeros(len(boxes), bool)
-    positions = pd.Series(np.arange(len(boxes)), index=boxes.index)
-    for _, rows in boxes.groupby(["image_id", "class_id"], sort=False):
-        if len(rows) < 2:
-            continue
-        iou = pairwise_iou(
-            rows[["x1", "y1", "x2", "y2"]].to_numpy(float),
-            rows[["x1", "y1", "x2", "y2"]].to_numpy(float),
-        )
-        np.fill_diagonal(iou, 0.0)
-        linked = iou >= minimum_iou
-        if not linked.any():
-            continue
-        parent = list(range(len(rows)))
-        for first, second in zip(*np.nonzero(linked), strict=True):
-            parent[_root(parent, first)] = _root(parent, second)
-        clusters = pd.Series([_root(parent, node) for node in range(len(rows))])
-        order = rows.assign(cluster=clusters.to_numpy()).sort_values(
-            ["cluster", "confidence", "pred_id"], ascending=[True, False, True]
-        )
-        redundant = order.duplicated("cluster", keep="first")
-        result[positions.loc[redundant.index[redundant.to_numpy()]].to_numpy()] = True
-    return result
-
-
-def recompute_events(prelabels: pd.DataFrame) -> pd.DataFrame:
-    """Event columns from the calibrated part probabilities (as HeadCalibration.apply)."""
-    prelabels = prelabels.copy()
-    keep = 1.0 - prelabels["p_delete"]
-    prelabels["event_delete"] = prelabels["p_delete"]
-    prelabels["event_duplicate"] = prelabels["p_delete"] * prelabels["p_duplicate_given_delete"]
-    prelabels["event_resize"] = keep * prelabels["p_resize_given_keep"]
-    prelabels["event_severe_resize"] = keep * prelabels["p_severe_given_keep"]
-    prelabels["event_relabel"] = keep * prelabels["p_relabel_given_keep"]
-    return prelabels
-
-
-def apply_duplicate_rule(prelabels: pd.DataFrame, minimum_iou: float) -> tuple[pd.DataFrame, int]:
-    """Calibrated pre-labels with the rule applied, and the number of boxes it marked."""
-    redundant = redundant_duplicates(prelabels, minimum_iou)
-    prelabels = prelabels.copy()
-    prelabels.loc[redundant, "p_delete"] = 1.0
-    prelabels.loc[redundant, "p_duplicate_given_delete"] = 1.0
-    return recompute_events(prelabels), int(redundant.sum())
