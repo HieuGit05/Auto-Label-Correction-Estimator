@@ -40,7 +40,7 @@ from alce.object_errors.box_rules import apply_box_rules
 from alce.object_errors.head_calibration import CAL_B, calibration_halves
 from alce.object_errors.workflow_cost import ITEM_PRELABEL, SIZE_BUCKETS
 
-VALIDATION, CALIBRATION = "estimator_val", "calibration"
+VALIDATION, CALIBRATION, FINAL_TEST = "estimator_val", "calibration", "final_test"
 QUICK_REVIEW, CORRECTION, MANUAL = "quick_review", "correction", "manual_annotation"
 
 
@@ -144,11 +144,12 @@ def realized_table(split) -> tuple[EntryTable, np.ndarray]:
     return table, model.weighted_objects
 
 
-def predicted_table(split, calibrated: dict, prediction: dict) -> EntryTable:
+def predicted_table(
+    pipeline, image_ids: pd.Index, calibrated: dict, prediction: dict
+) -> EntryTable:
     """GT-free expected entries with predicted severity weights (locked priors)."""
-    pipeline = split.pipeline
     priors = pipeline.severity_priors
-    index = split.image_ids
+    index = pd.Index(image_ids)
     entries = prediction["expected_entries"].copy()
     boxes = pipeline.box_frame(calibrated)
     candidates = calibrated["candidates"]
@@ -515,6 +516,13 @@ def load_split(name: str, pipeline, sizes, ground_truth_all, buckets) -> Split:
     if name == VALIDATION:
         tables = load_supervision_tables(VALIDATION)
         scores = load_scores(VALIDATION)
+    elif name == FINAL_TEST:
+        # only inside final_test_access (load_supervision_tables refuses otherwise); the stored
+        # P5 scores of the locked heads are reused, nothing is re-scored
+        from alce.object_errors.final_evaluation import scores_directory
+
+        tables = load_supervision_tables(FINAL_TEST)
+        scores = load_scores(FINAL_TEST, scores_directory())
     else:
         all_tables = load_supervision_tables(CALIBRATION)
         aggregation = pipeline.aggregation
@@ -588,7 +596,7 @@ def run_feasibility() -> dict:
         for variant in settings["variants"]:
             calibrated = variants[variant]
             prediction = split.predict(calibrated)
-            table = predicted_table(split, calibrated, prediction)
+            table = predicted_table(split.pipeline, split.image_ids, calibrated, prediction)
             predicted[(name, variant)] = evaluate_menu(
                 table, prediction["kept_regions"], menu, pipeline.parameters
             )

@@ -150,6 +150,12 @@ def calibrated_prediction_scores(
 # --- the locked pipeline ------------------------------------------------------------------------
 
 
+def read_quality_constrained_protocol() -> dict | None:
+    from alce.object_errors.quality_constrained_protocol import read_protocol
+
+    return read_protocol()
+
+
 def final_directory() -> Path:
     return resolve_path("models") / "v5" / "final"
 
@@ -188,6 +194,8 @@ class LockedPipeline:
     minimum_iou: float
     device: str
     models: object = None
+    # v5-qc protocol (models/v5/qc/qc_protocol.json), additive; None when not locked yet
+    quality_constrained: dict | None = None
 
     @classmethod
     def from_artifacts(
@@ -245,6 +253,7 @@ class LockedPipeline:
             minimum_iou=float(targets["localization"]["severity_minimum_iou"]),
             device=device,
             models=LockedHeadModels.load(locked, device) if load_models else None,
+            quality_constrained=read_quality_constrained_protocol(),
         )
 
     # -- scoring --
@@ -276,6 +285,14 @@ class LockedPipeline:
             self.source,
         )
         per_image = self.per_image_frame(calibrated, prediction)
+        if self.quality_constrained is not None:
+            from alce.object_errors.quality_constrained_protocol import decision_frame
+
+            per_image = per_image.join(
+                decision_frame(
+                    self, self.quality_constrained, calibrated, prediction, per_image.index
+                )
+            )
         return {
             "calibrated": calibrated,
             "prediction": prediction,
@@ -403,6 +420,15 @@ def suggested_box_action(row: pd.Series, threshold: float = 0.5) -> str:
     }
     action, probability = max(candidates.items(), key=lambda item: item[1])
     return action if probability >= threshold else "keep"
+
+
+def quality_constrained_block(pipeline: LockedPipeline, row: pd.Series) -> dict | None:
+    """The v5-qc decision of one image (additive; the `decision` block keeps the P5 policy)."""
+    if pipeline.quality_constrained is None:
+        return None
+    from alce.object_errors.quality_constrained_protocol import payload_block
+
+    return payload_block(pipeline.quality_constrained, row)
 
 
 def image_payload(pipeline: LockedPipeline, scored: dict, image_id: str) -> dict:
@@ -590,6 +616,7 @@ def image_payload(pipeline: LockedPipeline, scored: dict, image_id: str) -> dict
             },
         },
         "workflows": workflows,
+        "quality_constrained": quality_constrained_block(pipeline, row),
         "boxes": box_items,
         "visualization": {
             "suggested_action_threshold": threshold,

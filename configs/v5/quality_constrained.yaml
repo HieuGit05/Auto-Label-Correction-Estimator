@@ -32,3 +32,11 @@ menu:
 # Information ladder (stand-ins of the review ablation, everything else unchanged)
 variants: ["locked", "head_a=confidence", "head_a=oracle", "b1=oracle", "b2=oracle_count",
            "oracle_all", "cheap_all (head_a=confidence, b1=confidence, b2=constant_mean)"]
+
+# Locked protocol (team-lead approval 2026-12-13): written before final_test is opened.
+protocol:
+  version: v5-qc-protocol-1
+  primary_target: 0.05
+  multiplier: conservative          # bootstrap upper bound on cal-B; "point" reported alongside
+  lock_file: v5/qc/qc_protocol.json # under models/
+  serving_parity_images: 40         # estimator_val, seeded

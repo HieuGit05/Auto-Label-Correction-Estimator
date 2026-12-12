@@ -197,3 +197,104 @@ So sánh "tiết kiệm" hiện tại là so các đầu ra khác chất lượn
 - **Estimator hiện tại, không train lại,** thu được khoảng 53% lợi ích đó.
 - **Thông tin chính xác hơn giờ cho kết quả tốt hơn** (oracle toàn bộ thu 79–83% lợi ích). Head A có đóng góp thật, nhất là để nhận diện ảnh nên gán từ đầu.
 - **Ngoại lệ:** số đếm B2 oracle vẫn kém bản khóa ở mục tiêu 5%.
+
+## Hoàn thiện: protocol khóa `v5-qc-protocol-1`, serving và đánh giá cuối
+
+- **Duyệt:** trưởng nhóm, 2026-12-13.
+  - Mục tiêu chính 5%; báo thêm 10% và 2%; dùng μ bảo thủ.
+  - Đây là lần thay đổi phương pháp cuối: không train, không thêm E5–E8, không đổi kiến trúc.
+- **Khóa (`alce v5-qc-lock`)**, chỉ dùng cal-B:
+  - μ điểm và μ bảo thủ cho từng mục tiêu;
+  - phương án cố định rẻ nhất đạt mục tiêu, và phương án Manual rẻ nhất đạt mục tiêu.
+  - Ghi vào `models/v5/qc/qc_protocol.json`, kèm SHA-256 của config, `locked_protocol.json` và `severity_priors.json`.
+  - μ trùng hoàn toàn với giai đoạn khả thi:
+
+    | Mục tiêu | μ điểm | μ bảo thủ |
+    |---|---|---|
+    | 5% | 154,4 | 168,4 |
+    | 10% | 77,1 | 77,1 |
+    | 2% | 283,7 | 309,4 |
+
+- **Serving:**
+  - `LockedPipeline` đọc protocol nếu có, rồi gắn cột `qc__<mục tiêu>__*` vào kết quả từng ảnh.
+  - Payload API có thêm khối `quality_constrained`. Khối `decision` cũ (policy P5) giữ nguyên để giao diện hiện tại không vỡ.
+  - Offline và serving gọi cùng một hàm `decision_frame`, không dùng GT.
+- **Kiểm tra nhất quán (`alce v5-qc-parity`):**
+  - So serving (từng ảnh, head tính lại trên CPU) với batch offline trên 40 ảnh estimator_val.
+  - Phương án chọn trùng 100% ở cả ba mục tiêu.
+  - Sai lệch số lớn nhất 0,0045 s mô phỏng, do B2 lưu ở float16 (đã biết từ V1).
+- **Đánh giá cuối (`alce v5-qc-final`, chạy một lần):**
+  - final_test gồm 10.000 ảnh. Đây là **historical holdout đã dùng ở P5 và được dùng lại**; phương pháp v5-qc được thiết kế sau khi đã biết kết quả P5.
+  - 30 artifact khóa khớp hash.
+  - Policy P5 được tái tạo đúng 100% route.
+  - Kết quả lưu ở `experiments/v5/qc_final/`.
+
+**Cách đọc các bảng dưới:**
+- Giây là chi phí mô phỏng của mô hình workflow V5, không phải thời gian người.
+- Tỉ lệ lỗi là lỗi còn lại có trọng số severity chia cho số vật GT có trọng số, gộp trên cả tập.
+- Pre-label chưa duyệt có tỉ lệ lỗi 38,8%.
+
+### Mục tiêu chính 5%
+
+| Phương pháp | Workload (s) | Tỉ lệ lỗi đạt được | Đạt? | Vật critical sót/ảnh | Lỗi theo ảnh (trung vị / p90 / p99) |
+|---|---|---|---|---|---|
+| **ALCE v5-qc, μ bảo thủ** | **169,8** | **4,53%** | ✅ | 0,022 | 4,2% / 10,0% / 19,5% |
+| ALCE v5-qc, μ điểm | 160,5 | 5,03% | ❌ (vượt nhẹ) | 0,024 | 4,7% / 10,8% / 21,5% |
+| Một phương án cho mọi ảnh (chọn trên cal-B: dẫn hướng 45 s, 4 s/box, 5 vùng) | 183,2 | 4,84% | ✅ | 0,036 | 4,2% / 9,5% / 18,5% |
+| Chỉ Manual (chọn trên cal-B: quét 90 s) | 271,2 | 1,98% | ✅ (dư chất lượng) | 0,028 | 1,9% / 3,0% / 4,2% |
+| Policy P5 đã khóa (J, λ = 2) | 59,0 | 19,1% | ❌ | 0,238 | — |
+| Oracle từng ảnh (dùng GT, chỉ là cận trên) | 138,7 | 4,63% | ✅ | 0,012 | 4,8% / 8,8% / 12,9% |
+
+- **So với một phương án cố định:**
+  - −13,4 s [−14,5; −12,4], tức −7,3%;
+  - tỉ lệ lỗi thấp hơn (4,53% so với 4,84%) và ít vật critical sót hơn.
+  - Phương pháp thu được 30% lợi ích tối đa của oracle (−44,5 s).
+- **So với chỉ Manual:**
+  - −101,4 s [−102,6; −100,2];
+  - nhưng Manual đạt chất lượng cao hơn nhiều (1,98%) vì lưới quét thô. Đây **không** phải so sánh cùng chất lượng.
+- **Phân bổ quyết định:** Chỉnh sửa 90,8%, Gán từ đầu 9,2%, Duyệt nhanh 0,1%.
+- **Nhận diện ảnh nên gán từ đầu, so với oracle:** precision 0,34, recall 0,33.
+
+### Mục tiêu 10% và 2%
+
+| Mục tiêu | Phương pháp | Workload (s) | Tỉ lệ lỗi | Đạt? | Critical/ảnh |
+|---|---|---|---|---|---|
+| 10% | **ALCE (μ bảo thủ = μ điểm)** | **101,0** | **9,71%** | ✅ | 0,049 |
+| 10% | Một phương án cố định (dẫn hướng 20 s, 2 s/box, 3 vùng) | 114,1 | 9,73% | ✅ | 0,104 |
+| 10% | Chỉ Manual (quét 45 s) | 209,4 | 9,62% | ✅ | 0,137 |
+| 10% | Oracle từng ảnh | 89,8 | 9,40% | ✅ | 0,029 |
+| 2% | **ALCE μ bảo thủ** | **237,7** | **1,85%** | ✅ | 0,011 |
+| 2% | ALCE μ điểm | 229,4 | 2,09% | ❌ | 0,013 |
+| 2% | Một phương án cố định (dẫn hướng 90 s, 8 s/box, 3 vùng) | 286,6 | 1,75% | ✅ | 0,009 |
+| 2% | Chỉ Manual (quét 120 s) | 304,0 | 0,69% | ✅ (dư chất lượng) | 0,010 |
+| 2% | Oracle từng ảnh | 195,0 | 1,93% | ✅ | 0,006 |
+
+- **Mục tiêu 10%:**
+  - so với phương án cố định: −13,0 s [−13,6; −12,5], tức −11,4%, ở cùng chất lượng (9,71% so với 9,73%);
+  - so với chỉ Manual: −108,3 s [−109,4; −107,2], tức −52%, ở chất lượng gần bằng (9,71% so với 9,62%). Đây là so sánh "AI so với gán từ đầu" công bằng nhất trong bộ kết quả;
+  - thu 54% lợi ích oracle;
+  - gần như không chọn Manual (0,1%).
+- **Mục tiêu 2%:**
+  - so với phương án cố định: −48,9 s [−50,1; −47,7], tức −17%. Phương án cố định có chất lượng tốt hơn một chút (1,75% so với 1,85%);
+  - thu 53% lợi ích oracle;
+  - Gán từ đầu ở 38% số ảnh; nhận diện so với oracle đạt precision 0,49, recall 0,70.
+- **Policy P5** (59 s, 19,1%) không đạt mục tiêu nào. Policy này tối thiểu J với λ = 2, không kiểm soát chất lượng, nên không so workload trực tiếp được.
+
+### Kết luận khi chốt hệ thống
+
+1. μ bảo thủ đạt cả ba mục tiêu trên final_test. μ điểm vượt nhẹ ở 5% và 2%, xác nhận lựa chọn μ bảo thủ.
+2. Quyết định từng ảnh rẻ hơn mọi phương án cố định ở cùng hoặc gần cùng chất lượng: −7% ở 5%, −11% ở 10%, −17% ở 2%. Nó thu được 30–54% lợi ích tối đa đo bằng GT; phần còn lại bị giới hạn bởi độ chính xác của estimator.
+3. Gán từ đầu được chọn khi mục tiêu chất lượng cao:
+   - chưa tới 1% số ảnh ở 10%, 9% ở 5%, 38% ở 2%;
+   - việc nhận diện các ảnh này còn yếu ở 5% (precision và recall khoảng 0,33).
+4. Kết quả trên final_test khớp với estimator_val, ví dụ ở 5%: 169,8 s so với 169,1 s, và 4,53% so với 4,60%.
+
+### Giới hạn còn tồn tại
+
+- **Giây là chi phí mô phỏng.** Dự đoán và đánh giá dùng cùng luật phát hiện, anchor và đơn giá; không có số đo thời gian người.
+- **final_test là holdout đã dùng lại.** Phương pháp thiết kế sau P5, menu và cách đo chất lượng chọn trên estimator_val. Vì vậy final_test không còn là kiểm định độc lập hoàn toàn.
+- **Mục tiêu chất lượng chỉ đảm bảo trung bình trên cả tập.** Ở mục tiêu 5%, 10% số ảnh vẫn có tỉ lệ lỗi trên 10%.
+- **Manual giả định vẽ box hoàn hảo.** Lưới quét của Manual thô, nên so sánh "chỉ Manual" ở 5% và 2% không cùng chất lượng.
+- **GT BDD có thiếu nhãn** (audit P4).
+- **Ánh xạ menu sang 3 quyết định là quy ước:** Duyệt nhanh là quét ≤ 12 s và kiểm ≤ 1 s/box.
+- **Payload chưa nối vào UI.** Khối `quality_constrained` mới có trong payload; giao diện vẫn hiển thị quyết định P5 cho tới phase UI.

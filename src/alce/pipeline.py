@@ -2010,6 +2010,35 @@ def v5_qc_feasibility() -> None:
     typer.echo(json.dumps(sorted(report["targets"]), indent=1))
 
 
+@app.command("v5-qc-lock")
+def v5_qc_lock() -> None:
+    """Lock the v5-qc protocol on cal-B (multipliers, best single and manual options per target):
+    writes models/v5/qc/qc_protocol.json. final_test is not read."""
+    from alce.object_errors.quality_constrained_protocol import lock_protocol
+
+    protocol = lock_protocol()
+    typer.echo(json.dumps({t: e["multiplier"] for t, e in protocol["targets"].items()}, indent=1))
+
+
+@app.command("v5-qc-parity")
+def v5_qc_parity(device: str = typer.Option("cpu", help="cpu or cuda")) -> None:
+    """Serving (one image per call, heads recomputed) against the offline batch v5-qc decision
+    on seeded estimator_val images: writes experiments/v5/qc/serving_parity.json."""
+    from alce.object_errors.quality_constrained_protocol import serving_parity
+
+    typer.echo(json.dumps(serving_parity(device), indent=1))
+
+
+@app.command("v5-qc-final")
+def v5_qc_final() -> None:
+    """The one v5-qc final evaluation on final_test (historical holdout, reused once after the
+    lock): writes experiments/v5/qc_final/. Refuses to run twice."""
+    from alce.object_errors.quality_constrained_protocol import run_final_evaluation
+
+    report = run_final_evaluation()
+    typer.echo(json.dumps(sorted(report["targets"]), indent=1))
+
+
 @app.command("v5-cvat-check")
 def v5_cvat_check() -> None:
     """P6: read-only CVAT preflight (server / SDK versions, authentication, sandbox project,
