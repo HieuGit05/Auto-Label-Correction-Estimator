@@ -200,3 +200,28 @@ def split_box_features(
 
 def feature_columns(frame: pd.DataFrame) -> list[str]:
     return [column for column in frame.columns if column not in ("image_id", "pred_id")]
+
+
+def prediction_boxes(
+    predictions: pd.DataFrame,
+    prelabel_threshold: float,
+    filter_parameters: CandidateFilterParameters,
+) -> pd.DataFrame:
+    """Pre-labels and kept candidates of every image (image_id, pred_id, kind, x1..y2), from
+    predictions only: the boxes whose DINOv3 embeddings are extracted."""
+    parts = []
+    for _, rows in predictions[PREDICTION_COLUMNS].groupby("image_id", sort=True):
+        rows = rows.reset_index(drop=True)
+        is_prelabel = rows["confidence"].to_numpy() >= prelabel_threshold
+        prelabels, candidates = rows[is_prelabel], rows[~is_prelabel].reset_index(drop=True)
+        kept = filter_candidates(
+            prelabels[BOX_COLUMNS].to_numpy(float),
+            candidates[BOX_COLUMNS].to_numpy(float),
+            candidates["confidence"].to_numpy(float),
+            filter_parameters,
+        ).kept
+        parts.append(prelabels[["image_id", "pred_id", *BOX_COLUMNS]].assign(kind="prelabel"))
+        parts.append(
+            candidates.loc[kept, ["image_id", "pred_id", *BOX_COLUMNS]].assign(kind="candidate")
+        )
+    return pd.concat(parts, ignore_index=True)

@@ -114,9 +114,12 @@ class DinoSettings:
 class DinoRunner:
     """Frozen DINOv3 at a pinned revision; weights checked against configs/dinov3.yaml."""
 
-    def __init__(self, settings: DinoSettings, device: str = "cuda") -> None:
+    def __init__(
+        self, settings: DinoSettings, device: str = "cuda", weights_directory: Path | None = None
+    ) -> None:
+        """weights_directory: a local copy (model.safetensors + config.json, e.g. a Kaggle
+        dataset) used instead of the Hugging Face hub; the same sha256 check applies."""
         import torch
-        from huggingface_hub import hf_hub_download
         from transformers import AutoModel
 
         if (
@@ -124,16 +127,26 @@ class DinoRunner:
             or settings.input_height % settings.patch_size
         ):
             raise ValueError("input size must be divisible by the patch size")
-        weights_path = Path(
-            hf_hub_download(settings.model_name, "model.safetensors", revision=settings.revision)
-        )
+        if weights_directory is None:
+            from huggingface_hub import hf_hub_download
+
+            weights_path = Path(
+                hf_hub_download(
+                    settings.model_name, "model.safetensors", revision=settings.revision
+                )
+            )
+        else:
+            weights_path = Path(weights_directory) / "model.safetensors"
         actual = file_sha256(weights_path)
         if actual != settings.sha256:
             raise ValueError(f"DINOv3 weights sha256 {actual} != configured {settings.sha256}")
         self.torch = torch
         self.settings = settings
         self.device = device
-        model = AutoModel.from_pretrained(settings.model_name, revision=settings.revision)
+        if weights_directory is None:
+            model = AutoModel.from_pretrained(settings.model_name, revision=settings.revision)
+        else:
+            model = AutoModel.from_pretrained(weights_path.parent)
         self.model = model.to(device).float().eval()
         for parameter in self.model.parameters():
             parameter.requires_grad_(False)

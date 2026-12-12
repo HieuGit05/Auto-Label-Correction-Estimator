@@ -1,0 +1,15 @@
+# ALCE V5 full DINOv3 feature extraction (P3 input). Resolution chosen by the P2 pilot rule.
+version: v5-features-1
+resolution: {name: r1280, width: 1280, height: 720}
+patch_pca_from_pilot: r1280     # PCA-64 fit on 200 estimator_train images in the pilot
+splits: [estimator_train, estimator_val, calibration, final_test]
+batch_size: 8
+part_size: 500                  # images per output part (atomic, resumable)
+kaggle:
+  source_dataset: ngtrungh2005/alce-v5-feature-source       # private
+  weights_dataset: ngtrungh2005/alce-v4-dinov3-weights      # existing, private
+  images_dataset: solesensei/solesensei_bdd100k
+  kernel_prefix: ngtrungh2005/alce-v5-features
+  benchmark_images: 1000
+  shards: 3
+  time_limit_hours: 8.5

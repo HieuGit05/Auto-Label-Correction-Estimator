@@ -1250,3 +1250,92 @@ def run_pilot_diagnose() -> dict:
         }
     write_json(report, v5_experiment_path("p2", "resolution_pilot_diagnostics.json"))
     return report
+
+
+# --- P3 feature source for Kaggle -------------------------------------------------------------
+
+
+def run_prepare_feature_source(output: Path) -> dict:
+    """Stage what the Kaggle extraction needs: code, work list, prediction boxes (no GT),
+    patch PCA (fit on estimator_train in the pilot) and settings, with sha256 manifest."""
+    import shutil
+    import zipfile
+
+    from alce.object_errors.box_features import prediction_boxes
+    from alce.object_errors.candidate_preprocessing import CandidateFilterParameters
+    from alce.pipeline import load_predictions
+
+    values = load_configuration("v5/features")
+    dinov3 = load_configuration("dinov3")
+    resolution = values["resolution"]
+    output.mkdir(parents=True, exist_ok=True)
+    manifest = _read_manifest()
+    splits = list(values["splits"])
+    work_list = manifest[manifest["split"].isin(splits)].copy()
+    work_list["split_order"] = work_list["split"].map({name: i for i, name in enumerate(splits)})
+    work_list = work_list.sort_values(["split_order", "image_id"])[
+        ["image_id", "split", "path", "width", "height"]
+    ].reset_index(drop=True)
+    work_list.to_parquet(output / "work_list.parquet", index=False)
+
+    threshold = float(load_configuration("detector")["predict"]["prelabel_confidence_threshold"])
+    filter_parameters = CandidateFilterParameters.from_mapping(
+        load_configuration("v5/targets")["candidates"]
+    )
+    boxes = pd.concat(
+        [prediction_boxes(load_predictions(name), threshold, filter_parameters) for name in splits],
+        ignore_index=True,
+    )
+    boxes.to_parquet(output / "boxes.parquet", index=False)
+    shutil.copy(
+        pilot_directory(values["patch_pca_from_pilot"]) / "pca.npz", output / "patch_pca.npz"
+    )
+    settings = {
+        "resolution_name": resolution["name"],
+        "batch_size": int(values["batch_size"]),
+        "part_size": int(values["part_size"]),
+        "dinov3": {
+            **{
+                key: dinov3[key]
+                for key in (
+                    "model_name",
+                    "revision",
+                    "sha256",
+                    "patch_size",
+                    "register_token_count",
+                    "rows_per_part",
+                )
+            },
+            "input_width": int(resolution["width"]),
+            "input_height": int(resolution["height"]),
+            "batch_size": int(values["batch_size"]),
+        },
+    }
+    (output / "extraction_settings.json").write_text(
+        json.dumps(settings, indent=1), encoding="utf-8"
+    )
+    archive = output / "alce_v5_source.zip"
+    with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED) as package:
+        for folder, pattern in (("src", "*.py"), ("configs", "*.yaml")):
+            for path in sorted(Path(folder).rglob(pattern)):
+                if "__pycache__" not in path.parts:
+                    package.write(path, path.as_posix())
+    files = [
+        "work_list.parquet",
+        "boxes.parquet",
+        "patch_pca.npz",
+        "extraction_settings.json",
+        "alce_v5_source.zip",
+    ]
+    source_manifest = {
+        "version": values["version"],
+        "git_commit": git_commit(),
+        "images": len(work_list),
+        "images_by_split": work_list["split"].value_counts().to_dict(),
+        "boxes": len(boxes),
+        "boxes_by_kind": boxes["kind"].value_counts().to_dict(),
+        "contains_ground_truth": False,
+        "sha256": {name: file_sha256(output / name) for name in files},
+    }
+    write_json(source_manifest, output / "v5_feature_source_manifest.json")
+    return source_manifest

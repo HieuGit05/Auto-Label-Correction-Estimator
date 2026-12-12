@@ -1690,6 +1690,18 @@ def v5_pilot_diagnose() -> None:
     typer.echo(f"written to {v5_experiment_path('p2', 'resolution_pilot_diagnostics.json')}")
 
 
+@app.command("v5-prepare-feature-source")
+def v5_prepare_feature_source(
+    output: Annotated[Path, typer.Option(help="staging folder for the Kaggle dataset")] = Path(
+        "experiments/v5/kaggle/feature_source"
+    ),
+) -> None:
+    """P3: stage code, work list, prediction boxes and PCA for the Kaggle extraction."""
+    from alce.object_errors.commands import run_prepare_feature_source
+
+    typer.echo(run_prepare_feature_source(output))
+
+
 for _registered in app.registered_commands:
     _name = _registered.name or _registered.callback.__name__.replace("_", "-")
     _registered.callback = timed(_name, _registered.callback)

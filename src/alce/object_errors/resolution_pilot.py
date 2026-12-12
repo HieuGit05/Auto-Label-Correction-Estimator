@@ -44,7 +44,12 @@ def load_rgb(path: Path) -> np.ndarray:
 class PilotExtractor:
     """Frozen DINOv3 at one input size, float16 autocast on CUDA."""
 
-    def __init__(self, base_settings: DinoSettings, resolution: PilotResolution) -> None:
+    def __init__(
+        self,
+        base_settings: DinoSettings,
+        resolution: PilotResolution,
+        weights_directory: Path | None = None,
+    ) -> None:
         import torch
 
         from alce.features.dinov3 import DinoRunner
@@ -53,7 +58,7 @@ class PilotExtractor:
         self.settings = replace(
             base_settings, input_width=resolution.width, input_height=resolution.height
         )
-        self.runner = DinoRunner(self.settings, device="cuda")
+        self.runner = DinoRunner(self.settings, device="cuda", weights_directory=weights_directory)
 
     def tokens(self, batch: np.ndarray) -> np.ndarray:
         """Preprocessed batch (B, 3, H, W) -> patch tokens (B, rows, columns, D) float32."""
