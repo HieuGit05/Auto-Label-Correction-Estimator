@@ -405,6 +405,19 @@ def expectation_frame(expectations: pd.DataFrame, parameters) -> pd.DataFrame:
     )
 
 
+BOX_CONTEXT_COLUMNS = ["class_id", "confidence", "x1", "y1", "x2", "y2"]
+
+
+def attach_box_context(scores: pd.DataFrame, predictions: pd.DataFrame) -> pd.DataFrame:
+    """Head-A scores with the class, confidence and coordinates of each pre-label (inputs of the
+    box rules; predictions only, GT-free). Every scored pre-label must have exactly one box."""
+    boxes = predictions[["image_id", "pred_id", *BOX_CONTEXT_COLUMNS]]
+    merged = scores.merge(boxes, on=["image_id", "pred_id"], how="left", validate="one_to_one")
+    if merged["class_id"].isna().any():
+        raise ValueError("scored pre-labels without a matching prediction box")
+    return merged
+
+
 def score_variants(predictions, variant_sizes, locked, parameters, device: str) -> pd.DataFrame:
     raw = variant_raw_scores(predictions, variant_sizes, locked, device)
     calibrator = HeadCalibration.from_dict(locked["calibration_maps"])
@@ -414,7 +427,7 @@ def score_variants(predictions, variant_sizes, locked, parameters, device: str) 
     settings = aggregation_settings()
     expectations, _ = variant_expectations(
         raw,
-        locked_prelabel_scores(raw["prelabel_features"], locked),
+        attach_box_context(locked_prelabel_scores(raw["prelabel_features"], locked), predictions),
         calibrator,
         locked,
         parameters,

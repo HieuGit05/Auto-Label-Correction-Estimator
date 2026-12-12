@@ -114,3 +114,42 @@ def test_p5_protocol_keeps_original_targets_and_reused_holdout() -> None:
         "manual_annotation",
     }
     assert evaluation["effort_levels"]["ground_truth"] == {"medium_from": 0.2, "high_from": 0.6}
+
+
+def test_attach_box_context_feeds_the_duplicate_rule() -> None:
+    import pytest
+
+    from alce.object_errors.box_rules import apply_box_rules
+    from alce.object_errors.corruption_experiment import attach_box_context
+
+    predictions = pd.DataFrame(
+        {
+            "image_id": ["v", "v", "v"],
+            "pred_id": [0, 1, 2],
+            "class_id": [2, 2, 2],
+            "confidence": [0.9, 0.8, 0.7],
+            "x1": [0.0, 0.0, 50.0],
+            "y1": [0.0, 0.0, 50.0],
+            "x2": [10.0, 10.0, 60.0],
+            "y2": [10.0, 10.0, 60.0],
+        }
+    )
+    scores = pd.DataFrame(
+        {
+            "image_id": ["v"] * 3,
+            "pred_id": [2, 0, 1],
+            "p_delete": [0.1] * 3,
+            "p_duplicate_given_delete": [0.1] * 3,
+            "p_resize_given_keep": [0.1] * 3,
+            "p_severe_given_keep": [0.1] * 3,
+            "p_relabel_given_keep": [0.1] * 3,
+        }
+    )
+    merged = attach_box_context(scores, predictions)
+    settings = {"box_rules": {"duplicate": {"enabled": True, "minimum_iou": 0.95}}}
+    result = apply_box_rules({"prelabels": merged}, settings)
+    assert result["rule_marked_boxes"] == 1
+    marked = result["prelabels"].set_index("pred_id")["p_delete"]
+    assert marked[1] == 1.0 and marked[0] == 0.1 and marked[2] == 0.1
+    with pytest.raises(ValueError):
+        attach_box_context(scores.assign(pred_id=[5, 0, 1]), predictions)
