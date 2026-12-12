@@ -1,0 +1,52 @@
+# ALCE V5 independent review (exploratory; team-lead approval 2026-12-13). Every analysis runs
+# on estimator_val (cal-B where a choice is needed); final_test is not read. Nothing is trained,
+# no locked model / threshold / policy / P5 result is changed. All seconds are simulated
+# annotation cost estimates of the V5 workflow model. Settings below are fixed before running.
+version: v5-review-1
+seed: 42
+exploratory: true
+output: v5/review
+bootstrap: {resamples: 2000, seed: 42}
+
+# V1 technical check: seeded draw per challenge group (V4 natural membership, estimator_val).
+technical:
+  groups: [dense_good, sparse_good, dense_bad, sparse_bad]
+  images_per_group: 5
+  upload_example: upload-0369c56464ba4d039e43e135486226d7
+
+# V3 equal output quality. One quality measure for every workflow, on the same GT:
+#   weighted output error rate = sum of severity-weighted residual errors / sum of
+#   severity-weighted GT objects (configs/v5/severity.yaml weights), pooled over images;
+#   plus missed critical objects (pedestrian, rider) per image.
+# A workflow that cannot reach a target inside the grid is reported as "not reachable".
+equal_quality:
+  weighted_error_rate_targets: [0.10, 0.05, 0.02]
+  critical_missed_per_image_maximum: 0.1
+  search_seconds_grid: [0, 3, 5, 8, 12, 20, 30, 45, 60, 90, 120, 180, 240, 360, 480, 720]
+  box_check_seconds_grid: [0.5, 1, 2, 3, 4, 6, 8, 12, 16, 24]
+  # model-guided review: extra check on the top share of pre-labels ranked by a scorer
+  guided_flag_shares: [0.1, 0.25, 0.5]
+  guided_extra_check_seconds: [2, 4, 8, 16]
+  guided_rankers: [head_a, confidence, random]
+  # region-guided search of missed objects: top-R B2 regions get extra search seconds each
+  region_counts: [0, 3, 5, 10, 20]
+  region_extra_search_seconds: [3, 6, 12, 24]
+
+# V3 sensitivity: one assumption changed at a time around the locked base.
+sensitivity:
+  penalty_factor: [1.0, 1.5, 2.0, 3.0, 5.0, 10.0]
+  create_seconds: [7.0, 10.0, 25.0, 35.0]
+  search_time_constant_scale: [0.5, 2.0]
+  box_check_time_constant_scale: [0.5, 2.0]
+  noisy_box_extra_seconds: [0.0, 2.0, 5.0]      # cognitive cost of handling each wrong pre-label
+  retune_efforts_on: cal_b                       # constants and targeted re-tuned per setting
+  targeted_retune_grid: {glance: [3.0, 8.0, 20.0], verify: [2.0, 8.0]}
+
+# V4 input-size stability: a seeded estimator_val sample resized (plain resize, re-encoded as
+# JPEG) and sent through the serving path (live detector + locked engine) at every size; the
+# live run at the original 1280 x 720 is the reference. Tests size / aspect stability only,
+# not generalization to other cameras or datasets.
+resize:
+  images: 100
+  sizes: [[1085, 717], [1920, 1080], [640, 360]]
+  jpeg_quality: 95

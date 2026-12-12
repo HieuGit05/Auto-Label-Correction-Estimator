@@ -1972,6 +1972,34 @@ def v5_serve(
     )
 
 
+@app.command("v5-review")
+def v5_review(
+    step: Annotated[
+        str,
+        typer.Option(
+            help="technical (V1) | decision | equal-quality | ablation | effort-variants | "
+            "model-usefulness | sensitivity | resize | all; comma-separated for several"
+        ),
+    ] = "technical",
+    device: str = "cpu",
+) -> None:
+    """Independent V5 review (exploratory, estimator_val only): writes
+    experiments/v5/review/<step>.json. final_test is not read."""
+    if step == "technical":
+        from alce.service.v5_technical_check import run_technical_check
+
+        report = run_technical_check(device)
+        typer.echo(json.dumps(report["stage_parity"]["verdicts"], indent=1))
+        return
+    from alce.object_errors.review_analysis import STEPS, run_review
+
+    steps = list(STEPS) if step == "all" else [s.strip() for s in step.split(",")]
+    unknown = [s for s in steps if s not in STEPS]
+    if unknown:
+        raise typer.BadParameter(f"unknown step: {', '.join(unknown)}")
+    typer.echo(json.dumps(run_review(steps), indent=1))
+
+
 @app.command("v5-cvat-check")
 def v5_cvat_check() -> None:
     """P6: read-only CVAT preflight (server / SDK versions, authentication, sandbox project,
