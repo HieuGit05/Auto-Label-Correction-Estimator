@@ -1,0 +1,35 @@
+# ALCE V5 P4.2 S1: error severity (written before any severity result was computed).
+# Severity weights RISK and QUALITY only: the Effort Score (simulated seconds), the workflow cost
+# model, anchor, lambda and the decision objective J are unchanged. Every weight is an assumption
+# and is reported with the sensitivity grid below. GT attributes (occluded, truncated) are used
+# for the offline target only, never as an inference input.
+version: v5-severity-1
+
+semantic_groups:                 # same groups as the controlled-corruption generator
+  vehicle: [car, truck, bus]
+  two_wheel: [bicycle, motorcycle]
+  human: [pedestrian, rider]
+  infrastructure: [traffic light, traffic sign]
+  rail: [train]
+
+# Object weight, applied in this order (critical first, so a critical object is never reduced):
+#   critical class or large vehicle -> critical;  small (< 32 x 32) or occluded or truncated ->
+#   reduced;  otherwise -> normal.
+critical_classes: [pedestrian, rider]
+large_vehicle_classes: [truck, bus, train]
+object_weights:
+  critical: 1.5
+  reduced: 0.5
+  normal: 1.0
+
+# A wrong class costs object weight x factor: inside the semantic group (car -> truck) it is a
+# light error, across groups a full one.
+relabel_factor:
+  same_group: 0.25
+  cross_group: 1.0
+false_box_weight: 0.5            # a DELETE box (= PQS false_positive_weight)
+
+sensitivity:
+  critical: [1.25, 1.5, 2.0]
+  reduced: [0.25, 0.5, 0.75]
+  same_group: [0.1, 0.25, 0.5]

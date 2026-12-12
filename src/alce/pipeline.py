@@ -1819,6 +1819,33 @@ def v5_retake_diagnostics() -> None:
     typer.echo(f"written to {v5_experiment_path('p4_2', 'retake_diagnostics_report.json')}")
 
 
+@app.command("v5-p4-2-features")
+def v5_p4_2_features(
+    overwrite: Annotated[bool, typer.Option(help="rebuild cached splits")] = False,
+) -> None:
+    """P4.2 S2/S2B inputs: pooled DINOv3 box features (visual verifier) and image-level visual
+    features (hurdle count) from the cached patch maps, plus the pre-training data check."""
+    from alce.object_errors.commands import v5_experiment_path
+    from alce.object_errors.retake_alignment_data import run_build_features
+
+    run_build_features(overwrite)
+    typer.echo(f"written to {v5_experiment_path('p4_2', 'verifier_data_check.json')}")
+
+
+@app.command("v5-retake-alignment")
+def v5_retake_alignment(
+    device: Annotated[str, typer.Option(help="torch device for the verifier")] = "cuda",
+    retrain: Annotated[bool, typer.Option(help="refit the verifier and the A+V head")] = False,
+) -> None:
+    """P4.2 S1 / S2 / S2B: severity, visual box verifier (A+V), Duplicate Rule ablation, bounded
+    hurdle count and per-component controlled-corruption responses (final_test not read)."""
+    from alce.object_errors.commands import v5_experiment_path
+    from alce.object_errors.retake_alignment import run_retake_alignment
+
+    run_retake_alignment(device, retrain)
+    typer.echo(f"written to {v5_experiment_path('p4_2', 'retake_alignment_report.json')}")
+
+
 for _registered in app.registered_commands:
     _name = _registered.name or _registered.callback.__name__.replace("_", "-")
     _registered.callback = timed(_name, _registered.callback)

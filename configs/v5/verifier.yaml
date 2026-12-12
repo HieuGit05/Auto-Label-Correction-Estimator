@@ -1,0 +1,47 @@
+# ALCE V5 P4.2 S2 / S2B (approved at Gate 1, 2026-12-12). Written before any S2 / S2B result.
+# Fit on estimator_train, compare on estimator_val (development split, not independent),
+# calibration halves as in P4 (isotonic on cal-A, prediction-side level cut points on cal-B).
+# The P0-P4.1 baseline (heads, maps, locked protocol, anchor, lambda, cost profile) is unchanged;
+# new artifacts go to models/v5/p4_2 and data/derived/v5/p4_2. final_test is not read.
+version: v5-verifier-1
+seed: 42
+splits: [estimator_train, estimator_val, calibration]
+
+supervision:                       # natural boxes only; the corruption generator is never used
+  content_minimum_iou: 0.5         # a detector box with IoU >= this to a GT box shows its class
+  background_maximum_iou: 0.1      # IoU < this to every GT box -> background ...
+  exclude_prelabel_confidence_from: 0.5   # ... except confident pre-labels (often unlabelled
+                                          # objects in the P4 DELETE audit): no label at all
+  ground_truth_iou_target: 1.0
+
+network:                           # fixed, no tuning on estimator_val
+  hidden: [256, 256]
+  dropout: 0.1
+  epochs: 12
+  batch_size: 2048
+  learning_rate: 0.001
+  weight_decay: 0.0001
+  iou_loss_weight: 1.0
+
+out_of_fold:                       # A+V stacking: verifier features of estimator_train rows are
+  folds: 5                         # out-of-fold (GroupKFold by group_id); the final verifier is
+                                   # then fit on all of estimator_train for the other splits
+
+duplicate_rule:                    # designed AFTER the development corruption (disclosed)
+  minimum_iou: 0.95                # same class, near-exact overlap; only the extra copies marked
+
+keep_criteria:
+  a_plus_verifier:                 # versus the locked head A, on estimator_val
+    natural_macro_auprc_ci_lower_minimum: -0.005     # non-inferior on real errors
+    effort_score_mae_ci_upper_maximum: 0.002         # non-inferior effort estimate
+    corruption_must_improve: [shift, relabel_cross_group, add]   # mean Spearman, per operation
+    relabel_same_below_cross: true                   # the same-group response < cross-group
+  hurdle:                          # versus the locked B2 share, on estimator_val
+    presence_auroc_gain_minimum: 0.03                # and the paired CI excludes 0
+    natural_good_effort_bias_must_fall: true         # paired CI of the bias change < 0
+    expected_add_mae_ci_upper_maximum: 0.05          # objects per image (non-inferiority margin)
+    dense_bad_add_bias_change_minimum: -0.5          # not more under-estimation than this
+    decision_objective_ci_upper_maximum: 0.5         # simulated seconds (non-inferiority margin)
+
+level_thresholds:                  # prediction-side cut points re-tuned on cal-B when heads change
+  quantile_grid_step: 0.01

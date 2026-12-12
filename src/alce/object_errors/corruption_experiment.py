@@ -190,7 +190,11 @@ def build_variants(image_ids, settings: dict, threshold: float, minimum_iou: flo
 # --- observed targets ---------------------------------------------------------------------------
 
 
-def observed_targets(predictions, variants, truth_by_image, parameters) -> pd.DataFrame:
+def observed_targets(
+    predictions, variants, truth_by_image, parameters, collect: list | None = None
+) -> pd.DataFrame:
+    """GT target of every variant (offline). `collect`, when given, receives
+    (variant_id, pre-label rows, missed-object rows) for further offline targets."""
     from alce.object_errors.object_targets import (
         ErrorSupervisionParameters,
         build_image_error_supervision,
@@ -214,6 +218,8 @@ def observed_targets(predictions, variants, truth_by_image, parameters) -> pd.Da
             supervision,
         )
         summary = result.summary
+        if collect is not None:
+            collect.append((variant.variant_id, result.prelabel_rows, result.missing_rows))
         cost = (
             parameters.create * summary["add_count"]
             + parameters.delete * summary["delete_count"]
@@ -234,6 +240,9 @@ def observed_targets(predictions, variants, truth_by_image, parameters) -> pd.Da
                 "observed_ground_truth_count": summary["ground_truth_count"],
                 "observed_add_count": summary["add_count"],
                 "observed_delete_count": summary["delete_count"],
+                "observed_duplicate_count": summary["duplicate_count"],
+                "observed_resize_count": summary["resize_count"],
+                "observed_relabel_count": summary["relabel_count"],
                 "prelabel_count": summary["prelabel_count"],
             }
         )
@@ -243,7 +252,35 @@ def observed_targets(predictions, variants, truth_by_image, parameters) -> pd.Da
 # --- scoring with the locked pipeline -----------------------------------------------------------
 
 
-def score_variants(predictions, variant_sizes, locked, parameters, device: str) -> pd.DataFrame:
+RAW_PRELABEL_COLUMNS = (
+    "p_delete",
+    "p_duplicate_given_delete",
+    "p_resize_given_keep",
+    "p_severe_given_keep",
+    "p_relabel_given_keep",
+    "predicted_iou",
+)
+
+
+def locked_prelabel_scores(prelabel_features: pd.DataFrame, locked: dict) -> pd.DataFrame:
+    """Raw scores of the locked head A (image_id, pred_id, raw_<part>)."""
+    import joblib
+
+    heads = locked["selected_heads"]
+    head = joblib.load(model_directory() / f"object_error_head_{heads['object_error_head']}.joblib")
+    return raw_prelabel_scores(prelabel_features, head.predict(prelabel_features))
+
+
+def raw_prelabel_scores(prelabel_features: pd.DataFrame, predicted: pd.DataFrame) -> pd.DataFrame:
+    scores = prelabel_features[["image_id", "pred_id"]].copy()
+    for column in RAW_PRELABEL_COLUMNS:
+        scores[f"raw_{column}"] = predicted[column].to_numpy()
+    return scores
+
+
+def variant_raw_scores(predictions, variant_sizes, locked, device: str) -> dict:
+    """Everything except head A, computed once per variant set: box features, raw B1, raw
+    LightGBM count, raw B2 maps and counts (locked P3 heads, P2 count baseline)."""
     import joblib
     import torch
 
@@ -260,22 +297,10 @@ def score_variants(predictions, variant_sizes, locked, parameters, device: str) 
         fields, variant_sizes, threshold, filter_parameters
     )
     _log(f"features: {len(prelabel_features)} pre-labels, {len(candidate_features)} candidates")
-    head = joblib.load(model_directory() / f"object_error_head_{heads['object_error_head']}.joblib")
-    predicted = head.predict(prelabel_features)
-    prelabel_scores = prelabel_features[["image_id", "pred_id"]].copy()
-    for column in (
-        "p_delete",
-        "p_duplicate_given_delete",
-        "p_resize_given_keep",
-        "p_severe_given_keep",
-        "p_relabel_given_keep",
-        "predicted_iou",
-    ):
-        prelabel_scores[f"raw_{column}"] = predicted[column].to_numpy()
     candidate_model = joblib.load(
         model_directory() / f"candidate_head_{heads['candidate_head']}.joblib"
     )
-    candidate_scores = candidate_features[["image_id", "pred_id"]].copy()
+    candidate_scores = candidate_features[["image_id", "pred_id", "class_id"]].copy()
     candidate_scores["raw_p_missing"] = candidate_model.predict_proba(
         candidate_features[candidate_model.feature_name_]
     )[:, 1]
@@ -319,19 +344,35 @@ def score_variants(predictions, variant_sizes, locked, parameters, device: str) 
             probabilities[chosen] = torch.sigmoid(logits).cpu().numpy()
             counts[chosen] = torch.exp(log_rate).cpu().numpy()
     _log("heads scored")
-    calibrator = HeadCalibration.from_dict(locked["calibration_maps"])
+    return {
+        "prelabel_features": prelabel_features,
+        "candidate_features": candidate_features,
+        "candidates": candidate_scores,
+        "images": images,
+        "aggregates": aggregates,
+        "kept_boxes": boxes,
+        "region": {
+            "image_id": variant_sizes["image_id"].to_numpy(),
+            "probabilities": probabilities,
+            "counts": counts.astype(np.float64),
+        },
+    }
+
+
+def variant_expectations(raw: dict, prelabel_scores, calibrator, locked, parameters, adjust=None):
+    """(image expectations, calibrated scores) of one method on shared raw scores. `adjust`
+    (calibrated -> calibrated) applies rules or count replacements after calibration."""
+    targets = load_configuration("v5/targets")
     calibrated = calibrator.apply(
         {
             "prelabels": prelabel_scores,
-            "candidates": candidate_scores,
-            "images": images,
-            "region": {
-                "image_id": variant_sizes["image_id"].to_numpy(),
-                "probabilities": probabilities,
-                "counts": counts.astype(np.float64),
-            },
+            "candidates": raw["candidates"],
+            "images": raw["images"],
+            "region": raw["region"],
         }
     )
+    if adjust is not None:
+        calibrated = adjust(calibrated)
     split = engine.missing_count_split(calibrated, locked["missing_count_source"])
     expectations = engine.image_expectations(
         calibrated,
@@ -341,6 +382,10 @@ def score_variants(predictions, variant_sizes, locked, parameters, device: str) 
         float(targets["localization"]["severity_tolerance_iou"]),
         float(targets["localization"]["severity_minimum_iou"]),
     )
+    return expectations, calibrated
+
+
+def expectation_frame(expectations: pd.DataFrame, parameters) -> pd.DataFrame:
     ratio = correction_ratio(
         expectations["predicted_correction_cost"],
         expectations["expected_ground_truth"],
@@ -358,6 +403,19 @@ def score_variants(predictions, variant_sizes, locked, parameters, device: str) 
         },
         index=expectations.index,
     )
+
+
+def score_variants(predictions, variant_sizes, locked, parameters, device: str) -> pd.DataFrame:
+    raw = variant_raw_scores(predictions, variant_sizes, locked, device)
+    calibrator = HeadCalibration.from_dict(locked["calibration_maps"])
+    expectations, _ = variant_expectations(
+        raw,
+        locked_prelabel_scores(raw["prelabel_features"], locked),
+        calibrator,
+        locked,
+        parameters,
+    )
+    return expectation_frame(expectations, parameters)
 
 
 # --- acceptance tests ---------------------------------------------------------------------------
