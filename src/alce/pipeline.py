@@ -1638,6 +1638,58 @@ def v5_visualize(
     typer.echo(f"{len(written)} pictures in {written[0].parent if written else '-'}")
 
 
+@app.command("v5-pilot-fetch-images")
+def v5_pilot_fetch_images() -> None:
+    """P2: download the resolution-pilot images (Kaggle CLI, read-only)."""
+    from alce.object_errors.commands import run_pilot_fetch_images
+
+    typer.echo(run_pilot_fetch_images())
+
+
+@app.command("v5-baselines")
+def v5_baselines(
+    overwrite_features: Annotated[
+        bool, typer.Option(help="recompute the cached GT-free box features")
+    ] = False,
+) -> None:
+    """P2: confidence / hand-crafted LightGBM baselines (fit train, report val)."""
+    from alce.object_errors.commands import run_baselines, v5_experiment_path
+
+    run_baselines(overwrite_features)
+    typer.echo(f"baselines written to {v5_experiment_path('p2', 'baselines.json')}")
+
+
+@app.command("v5-pilot-extract")
+def v5_pilot_extract(
+    resolutions: Annotated[
+        list[str] | None, typer.Option(help="resolution names from configs/v5/pilot.yaml")
+    ] = None,
+) -> None:
+    """P2: DINOv3 features of the pilot images at each resolution (GPU), with measurements."""
+    from alce.object_errors.commands import run_pilot_extract
+
+    for name, values in run_pilot_extract(resolutions).items():
+        typer.echo(f"{name}: {values['throughput_images_per_second_end_to_end']} images/s")
+
+
+@app.command("v5-pilot-evaluate")
+def v5_pilot_evaluate() -> None:
+    """P2: small-object metrics per resolution and the pre-declared decision (CPU)."""
+    from alce.object_errors.commands import run_pilot_evaluate
+
+    report = run_pilot_evaluate()
+    typer.echo(f"chosen resolution: {report['decision']['chosen_resolution']}")
+
+
+@app.command("v5-pilot-diagnose")
+def v5_pilot_diagnose() -> None:
+    """P2: diagnostic checks of the pilot (area budgets, spatial baselines, verification)."""
+    from alce.object_errors.commands import run_pilot_diagnose, v5_experiment_path
+
+    run_pilot_diagnose()
+    typer.echo(f"written to {v5_experiment_path('p2', 'resolution_pilot_diagnostics.json')}")
+
+
 for _registered in app.registered_commands:
     _name = _registered.name or _registered.callback.__name__.replace("_", "-")
     _registered.callback = timed(_name, _registered.callback)

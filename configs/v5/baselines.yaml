@@ -1,0 +1,8 @@
+# ALCE V5 P2 baselines (no DINOv3). Fit on estimator_train, report on estimator_val only.
+version: v5-baselines-1
+seed: 42
+bootstrap:
+  resamples: 2000
+  seed: 42
+area_budget: 0.10            # RQ2: inspected share of the image
+recall_at_items: [3, 5]

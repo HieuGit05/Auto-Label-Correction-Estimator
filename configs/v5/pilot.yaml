@@ -1,0 +1,37 @@
+# ALCE V5 P2 resolution pilot (DINOv3 ViT-S/16, frozen). Decision rule declared before running.
+version: v5-pilot-1
+seed: 42
+train_images: 1000          # random sample of estimator_train (fit PCA / heads)
+validation_images: 500      # random sample of estimator_val (report only)
+download_workers: 4
+download_attempts: 4
+
+# input sizes must be multiples of the 16 px patch; 1280 x 720 is the native BDD size
+resolutions:
+  - {name: r640, width: 640, height: 352}
+  - {name: r1280, width: 1280, height: 720}
+batch_size: 4                # same for both, small enough for a 6 GB laptop GPU
+timing_warmup_batches: 3
+
+patch_pca_components: 64     # stored dense map (B2 cache candidate), PCA fit on pilot-train only
+patch_pca_fit_images: 200    # first pilot-train images used to fit the patch PCA
+box_pca_components: 32       # RoI embedding PCA inside the pilot heads, fit on pilot-train only
+negative_patches_per_image: 64
+
+# B2 proxy: score every patch, inspect the top area_budget share of the image
+area_budget: 0.10
+diagnostic_area_budgets: [0.02, 0.05, 0.10, 0.20]   # diagnostics only, primary stays 0.10
+
+# Decision rule (fixed before the pilot): choose r1280 when, for small objects, the paired
+# bootstrap (by group, 2000 resamples, 95%) of r1280 - r640 has CI > 0 on at least one primary
+# metric and CI not entirely < 0 on the other, AND the full extraction (~30k images) fits the
+# budget below; otherwise r640.
+#   primary 1: macro AUPRC of pre-label errors (DELETE, RESIZE, RELABEL) on small pre-labels
+#   primary 2: B2 proxy recall of missed small objects (region-estimator targets) at area_budget
+budget:
+  full_extraction_images: 30000
+  maximum_gpu_hours: 6.0
+  maximum_dense_cache_gigabytes: 20.0
+bootstrap:
+  resamples: 2000
+  seed: 42

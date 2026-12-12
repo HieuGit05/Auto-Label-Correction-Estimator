@@ -6,7 +6,7 @@
 |---|---|---|
 | P0 Nền tảng | ✅ Xong | `alce v5-audit` qua (`experiments/v5/audit.json`); V4 sao lưu ở `E:\alce-backups\v4-20261212` + `git stash` |
 | P1 Error Supervision + chẩn đoán | ✅ Đã duyệt (workflow v2) | Targets v5-error-supervision-2 (duplicate theo GT, có cross-class), dựng lại 4 split, 0 vi phạm. Workflow v5-workflow-2: một luật phát hiện chung cho mọi workflow, nỗ lực tune trên train, oracle gồm cả Full Review. Kết quả val (λ = 2): best constant = Quick Review J 135,8; oracle 126,0; khoảng cách 9,8. Mô hình cũ giữ làm legacy (Full Review 107,5). Xem `experiments/v5/p1/diagnostics.json` |
-| P2 Baseline + pilot DINOv3 | 🔄 Đang làm | Dừng sau P2 để duyệt trước khi trích toàn bộ đặc trưng hoặc train quy mô lớn |
+| P2 Baseline + pilot DINOv3 | ✅ Xong, chờ duyệt | Baseline (fit train, báo cáo val): `experiments/v5/p2/baselines.json`. Pilot 1.500 ảnh (1.000 train / 500 val), chạy trên GPU local RTX 4050 (chưa đo trên Kaggle T4): `experiments/v5/p2/resolution_pilot*.json`. Theo luật khai báo trước: chọn 1280×720 (B2 recall vật nhỏ +0,019, CI [0,004; 0,034]; A không khác biệt). Chưa trích toàn bộ, chưa train |
 | P3–P7 | ⏸ Chờ duyệt P2 | |
 
 **Phạm vi:** 2–3 tuần (khoảng 15 ngày làm việc). Qwen3-VL chỉ là baseline tùy chọn. Làm trên nhánh mới tạo từ `dev`, chép sang những phần cần dùng lại.

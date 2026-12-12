@@ -11,9 +11,11 @@ from __future__ import annotations
 import hashlib
 import json
 import subprocess
+import time
 from dataclasses import asdict, replace
 from pathlib import Path
 
+import numpy as np
 import pandas as pd
 import typer
 
@@ -46,6 +48,8 @@ from alce.object_errors.workflow_cost import (
     DETECTION_LEGACY_IDEAL_REVIEW,
     WorkflowParameters,
 )
+
+BOX = ["x1", "y1", "x2", "y2"]
 
 
 def supervision_directory(split_name: str) -> Path:
@@ -402,3 +406,847 @@ def run_visualize(count: int, seed: int, fetch_missing: bool) -> list[Path]:
         written.append(target)
     selected.to_csv(output / "selected_images.csv", index=False)
     return written
+
+
+# --- P2 resolution pilot ----------------------------------------------------------------------
+
+
+def pilot_images() -> pd.DataFrame:
+    from alce.object_errors.pilot_selection import select_pilot_images
+
+    values = load_configuration("v5/pilot")
+    return select_pilot_images(
+        _read_manifest(),
+        int(values["train_images"]),
+        int(values["validation_images"]),
+        int(values["seed"]),
+    )
+
+
+def local_image_path(manifest_path: str) -> Path:
+    """Estimator splits come from the official BDD train set; images are stored flat."""
+    return resolve_path("bdd_images_train") / Path(manifest_path.replace("\\", "/")).name
+
+
+def run_pilot_fetch_images() -> dict:
+    """Download the pilot images that are not local yet (Kaggle CLI, read-only, in parallel)."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    from alce.object_errors.visualization import fetch_images_from_kaggle
+
+    values = load_configuration("v5/pilot")
+    rows = pilot_images()
+    missing = rows[[not local_image_path(path).is_file() for path in rows["path"]]]
+    destination = resolve_path("bdd_images_train")
+    chunks = [missing.iloc[[index]] for index in range(len(missing))]
+
+    def fetch_with_retry(chunk: pd.DataFrame) -> str | None:
+        for attempt in range(int(values["download_attempts"])):
+            try:
+                fetch_images_from_kaggle(chunk, destination)
+                return None
+            except (subprocess.CalledProcessError, FileNotFoundError) as error:
+                last_error = error
+                time.sleep(2.0 * (attempt + 1))
+        return f"{chunk['image_id'].iloc[0]}: {last_error}"
+
+    with ThreadPoolExecutor(max_workers=int(values["download_workers"])) as pool:
+        failures = [failure for failure in pool.map(fetch_with_retry, chunks) if failure]
+    still_missing = sum(not local_image_path(path).is_file() for path in rows["path"])
+    return {
+        "pilot_images": len(rows),
+        "attempted": len(missing),
+        "failures": failures[:10],
+        "still_missing": still_missing,
+    }
+
+
+# --- P2 baselines -----------------------------------------------------------------------------
+
+
+def box_feature_directory(split_name: str) -> Path:
+    return resolve_path("data") / "derived" / "v5" / "box_features" / split_name
+
+
+def load_box_features(
+    split_name: str, overwrite: bool = False
+) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """GT-free box features of a diagnostic split (cached as parquet)."""
+    from alce.object_errors.box_features import split_box_features
+    from alce.object_errors.candidate_preprocessing import CandidateFilterParameters
+    from alce.pipeline import load_predictions
+
+    require_diagnostic_split(split_name)
+    directory = box_feature_directory(split_name)
+    prelabel_path, candidate_path = directory / "prelabel.parquet", directory / "candidate.parquet"
+    if not overwrite and prelabel_path.is_file() and candidate_path.is_file():
+        return pd.read_parquet(prelabel_path), pd.read_parquet(candidate_path)
+    manifest = _read_manifest()
+    sizes = manifest.loc[manifest["split"] == split_name, ["image_id", "width", "height"]]
+    threshold = float(load_configuration("detector")["predict"]["prelabel_confidence_threshold"])
+    filter_parameters = CandidateFilterParameters.from_mapping(
+        load_configuration("v5/targets")["candidates"]
+    )
+    prelabels, candidates = split_box_features(
+        load_predictions(split_name), sizes, threshold, filter_parameters
+    )
+    directory.mkdir(parents=True, exist_ok=True)
+    for frame, path in ((prelabels, prelabel_path), (candidates, candidate_path)):
+        temporary = path.with_suffix(".tmp")
+        frame.to_parquet(temporary, index=False)
+        temporary.replace(path)
+    return prelabels, candidates
+
+
+def run_baselines(overwrite_features: bool) -> dict:
+    from alce.object_errors import baselines as b
+
+    values = load_configuration("v5/baselines")
+    seed = int(values["seed"])
+    train, validation = "estimator_train", "estimator_val"
+    tables = {name: _load_diagnostic_tables(name) for name in (train, validation)}
+    features = {name: load_box_features(name, overwrite_features) for name in (train, validation)}
+    keys = ["image_id", "pred_id"]
+
+    def prelabel_frame(name):
+        prelabel_features, _ = features[name]
+        labels = tables[name]["prelabel_errors"].drop(columns=["class_id", "confidence"])
+        frame = prelabel_features.merge(labels, on=keys, how="inner", validate="one_to_one")
+        if len(frame) != len(prelabel_features):
+            raise ValueError(f"{name}: pre-label features and supervision do not align")
+        return frame.join(_groups(tables[name]), on="image_id")
+
+    def candidate_frame(name):
+        _, candidate_features = features[name]
+        labels = tables[name]["candidates"][keys + ["is_missing_object", "size_bucket", *BOX]]
+        frame = candidate_features.merge(labels, on=keys, how="inner", validate="one_to_one")
+        if len(frame) != len(candidate_features):
+            raise ValueError(f"{name}: candidate features and supervision do not align")
+        return frame.join(_groups(tables[name]), on="image_id")
+
+    columns = b.feature_columns(features[train][0])
+    train_prelabels, validation_prelabels = prelabel_frame(train), prelabel_frame(validation)
+    resamples, bootstrap_seed = (
+        int(values["bootstrap"]["resamples"]),
+        int(values["bootstrap"]["seed"]),
+    )
+    report: dict = {
+        "version": values["version"],
+        "fit_split": train,
+        "report_split": validation,
+        "lightgbm_parameters": b.LIGHTGBM_PARAMETERS,
+        "feature_columns_prelabel": columns,
+        "git_commit": git_commit(),
+    }
+
+    # RQ1: pre-label errors
+    targets = {**b.PRELABEL_TARGETS, **b.SECONDARY_PRELABEL_TARGETS}
+    labels, confidence_scores, model_scores, per_target = {}, {}, {}, {}
+    for name, target in targets.items():
+        model = b.fit_classifier(train_prelabels[columns], target(train_prelabels), seed)
+        labels[name] = target(validation_prelabels).to_numpy(bool)
+        confidence_scores[name] = 1.0 - validation_prelabels["confidence"].to_numpy()
+        model_scores[name] = model.predict_proba(validation_prelabels[columns])[:, 1]
+        per_target[name] = {
+            "positives": int(labels[name].sum()),
+            "prevalence": round(float(labels[name].mean()), 4),
+        }
+        for size in ("all", "small", "medium", "large"):
+            mask = (
+                np.ones(len(validation_prelabels), bool)
+                if size == "all"
+                else (validation_prelabels["size_bucket"] == size).to_numpy()
+            )
+            per_target[name][size] = {
+                "auprc_confidence": _round(
+                    b.safe_average_precision(labels[name][mask], confidence_scores[name][mask])
+                ),
+                "auprc_lightgbm": _round(
+                    b.safe_average_precision(labels[name][mask], model_scores[name][mask])
+                ),
+                "auroc_lightgbm": _round(
+                    b.safe_roc_auc(labels[name][mask], model_scores[name][mask])
+                ),
+            }
+    primary = list(b.PRELABEL_TARGETS)
+    report["rq1_prelabel_errors"] = {"per_target": per_target}
+    for subset in ("all", "small"):
+        rows = (
+            np.arange(len(validation_prelabels))
+            if subset == "all"
+            else np.flatnonzero((validation_prelabels["size_bucket"] == "small").to_numpy())
+        )
+        subset_labels = {name: labels[name][rows] for name in primary}
+        bootstrap = b.GroupBootstrap(
+            validation_prelabels["group_id"].to_numpy()[rows], resamples, bootstrap_seed
+        )
+        report["rq1_prelabel_errors"][f"primary_macro_auprc_{subset}"] = b.paired_difference(
+            bootstrap,
+            b.macro_average_precision(
+                subset_labels, {name: model_scores[name][rows] for name in primary}
+            ),
+            b.macro_average_precision(
+                subset_labels, {name: confidence_scores[name][rows] for name in primary}
+            ),
+            len(rows),
+        )
+        report["rq1_prelabel_errors"][f"primary_macro_auprc_{subset}"]["comparison"] = (
+            "lightgbm_handcrafted - confidence_only"
+        )
+
+    # B1: kept candidates that are missed objects
+    train_candidates, validation_candidates = candidate_frame(train), candidate_frame(validation)
+    candidate_columns = b.feature_columns(features[train][1])
+    candidate_model = b.fit_classifier(
+        train_candidates[candidate_columns], train_candidates["is_missing_object"], seed
+    )
+    validation_candidates["score_lightgbm"] = candidate_model.predict_proba(
+        validation_candidates[candidate_columns]
+    )[:, 1]
+    validation_candidates["score_confidence"] = validation_candidates["confidence"]
+    candidate_labels = validation_candidates["is_missing_object"].to_numpy(bool)
+    b1 = {"kept_candidates": len(validation_candidates), "positives": int(candidate_labels.sum())}
+    for subset in ("all", "small"):
+        rows = (
+            np.arange(len(validation_candidates))
+            if subset == "all"
+            else np.flatnonzero((validation_candidates["size_bucket"] == "small").to_numpy())
+        )
+        bootstrap = b.GroupBootstrap(
+            validation_candidates["group_id"].to_numpy()[rows], resamples, bootstrap_seed
+        )
+        subset_labels = candidate_labels[rows]
+        lightgbm = validation_candidates["score_lightgbm"].to_numpy()[rows]
+        confidence = validation_candidates["score_confidence"].to_numpy()[rows]
+        b1[f"auprc_{subset}"] = b.paired_difference(
+            bootstrap,
+            lambda index, s=lightgbm, y=subset_labels: b.safe_average_precision(y[index], s[index]),
+            lambda index, s=confidence, y=subset_labels: b.safe_average_precision(
+                y[index], s[index]
+            ),
+            len(rows),
+        )
+        b1[f"auprc_{subset}"]["comparison"] = "lightgbm_handcrafted - confidence"
+    report["b1_candidate_rescoring"] = b1
+
+    # RQ2: recall of missed objects at an inspected-area budget (candidates only, no B2 yet)
+    report["rq2_missed_object_recall_candidates_only"] = _area_budget_report(
+        b, tables[validation], validation_candidates, values, resamples, bootstrap_seed
+    )
+
+    # image-level count of missed objects
+    report["missed_object_count"] = _count_report(
+        b, tables, features, seed, resamples, bootstrap_seed
+    )
+    output = v5_experiment_path("p2")
+    write_json(report, output / "baselines.json")
+    return report
+
+
+def _round(value):
+    return None if value is None else round(float(value), 4)
+
+
+def _groups(tables) -> pd.Series:
+    return tables["image_summary"].set_index("image_id")["group_id"]
+
+
+def _area_budget_report(b, tables, candidates, values, resamples, bootstrap_seed) -> dict:
+    manifest = _read_manifest()
+    sizes = manifest.loc[manifest["split"] == "estimator_val", ["image_id", "width", "height"]]
+    missing = tables["missing_objects"].reset_index(drop=True)
+    missing = missing.join(_groups(tables), on="image_id")
+    budget = float(values["area_budget"])
+    hits = {}
+    for score in ("score_confidence", "score_lightgbm"):
+        items = candidates[["image_id", "x1", "y1", "x2", "y2"]].assign(score=candidates[score])
+        hits[score] = b.area_budget_recall(items, missing, sizes, budget)["hit"].to_numpy()
+    report = {"area_budget": budget, "missed_objects": len(missing)}
+    subsets = {
+        "all": np.ones(len(missing), bool),
+        "small": (missing["size_bucket"] == "small").to_numpy(),
+        "group_candidate_b1": (missing["missing_group"] == "candidate").to_numpy(),
+        "region_targets_b2": missing["is_region_estimator_target"].to_numpy(bool),
+    }
+    for name, mask in subsets.items():
+        rows = np.flatnonzero(mask)
+        bootstrap = b.GroupBootstrap(
+            missing["group_id"].to_numpy()[rows], resamples, bootstrap_seed
+        )
+        lightgbm, confidence = hits["score_lightgbm"][rows], hits["score_confidence"][rows]
+        report[f"recall_{name}"] = b.paired_difference(
+            bootstrap,
+            lambda index, h=lightgbm: float(h[index].mean()),
+            lambda index, h=confidence: float(h[index].mean()),
+            len(rows),
+        )
+        report[f"recall_{name}"]["comparison"] = "lightgbm_ranking - confidence_ranking"
+    report["note"] = (
+        "Only kept candidates are inspected (no B2 region estimator yet), so missed objects "
+        "without a nearby candidate cannot be found: region_targets_b2 recall is a floor."
+    )
+    for count in values["recall_at_items"]:
+        for score in ("score_confidence", "score_lightgbm"):
+            top = (
+                candidates.sort_values(score, ascending=False).groupby("image_id").head(int(count))
+            )
+            items = top[["image_id", "x1", "y1", "x2", "y2"]].assign(score=top[score])
+            found = b.area_budget_recall(items, missing, sizes, 1.0)["hit"].to_numpy()
+            report[f"recall_at_{count}_items_{score.removeprefix('score_')}"] = round(
+                float(found.mean()), 4
+            )
+    return report
+
+
+def _count_report(b, tables, features, seed, resamples, bootstrap_seed) -> dict:
+    report = {}
+    frames = {}
+    for name in ("estimator_train", "estimator_val"):
+        summary = tables[name]["image_summary"].set_index("image_id")
+        aggregates = b.image_aggregate_features(*features[name], summary.index)
+        aggregates["add_count"] = summary["add_count"]
+        aggregates["region_target_count"] = (
+            summary["missing_contested_count"]
+            + summary["missing_intermediate_count"]
+            + summary["missing_no_candidate_count"]
+        )
+        aggregates["group_id"] = summary["group_id"]
+        frames[name] = aggregates
+    train, validation = frames["estimator_train"], frames["estimator_val"]
+    columns = [
+        c for c in train.columns if c not in ("add_count", "region_target_count", "group_id")
+    ]
+    bootstrap = b.GroupBootstrap(validation["group_id"].to_numpy(), resamples, bootstrap_seed)
+    for target in ("add_count", "region_target_count"):
+        model = b.fit_count_regressor(train[columns], train[target], seed)
+        observed = validation[target].to_numpy(float)
+        predicted = model.predict(validation[columns])
+        mean = np.full(len(validation), float(train[target].mean()))
+        report[target] = b.paired_difference(
+            bootstrap,
+            lambda index, p=predicted, y=observed: float(np.abs(y[index] - p[index]).mean()),
+            lambda index, p=mean, y=observed: float(np.abs(y[index] - p[index]).mean()),
+            len(validation),
+        )
+        report[target]["comparison"] = "MAE lightgbm_poisson - MAE training_mean (lower is better)"
+        report[target]["observed_mean"] = round(float(observed.mean()), 4)
+    report["note"] = (
+        "Image-level LightGBM Poisson on aggregated prediction features: a re-implementation "
+        "in the spirit of the V4 count baseline, not the V4 artifact."
+    )
+    return report
+
+
+def pilot_directory(resolution_name: str) -> Path:
+    return resolve_path("data") / "derived" / "v5" / "pilot" / resolution_name
+
+
+def _pilot_inputs() -> tuple[pd.DataFrame, pd.DataFrame]:
+    """Pilot images (with local paths) and their pre-label / kept-candidate boxes."""
+    images = pilot_images()
+    images["local_path"] = [local_image_path(path) for path in images["path"]]
+    missing = [str(path) for path in images["local_path"] if not path.is_file()]
+    if missing:
+        raise typer.BadParameter(f"{len(missing)} pilot images missing: run v5-pilot-fetch-images")
+    pilot_ids = set(images["image_id"])
+    parts = []
+    for split_name in DIAGNOSTIC_SPLITS:
+        tables = _load_diagnostic_tables(split_name)
+        prelabels = tables["prelabel_errors"]
+        candidates = tables["candidates"][tables["candidates"]["is_kept"]]
+        for kind, frame in (("prelabel", prelabels), ("candidate", candidates)):
+            rows = frame.loc[frame["image_id"].isin(pilot_ids), ["image_id", "pred_id", *BOX]]
+            parts.append(rows.assign(kind=kind))
+    return images, pd.concat(parts, ignore_index=True)
+
+
+def run_pilot_extract(resolution_names: list[str] | None) -> dict:
+    import torch
+
+    from alce.features.dinov3 import DinoSettings
+    from alce.object_errors.resolution_pilot import (
+        PilotExtractor,
+        PilotResolution,
+        extract_resolution,
+    )
+
+    values = load_configuration("v5/pilot")
+    images, boxes = _pilot_inputs()
+    base_settings = DinoSettings.from_configuration()
+    report = {}
+    for entry in values["resolutions"]:
+        resolution = PilotResolution(entry["name"], int(entry["width"]), int(entry["height"]))
+        if resolution_names and resolution.name not in resolution_names:
+            continue
+        extractor = PilotExtractor(base_settings, resolution)
+        report[resolution.name] = extract_resolution(
+            extractor, images, boxes, pilot_directory(resolution.name), values
+        )
+        del extractor
+        torch.cuda.empty_cache()
+    write_json(report, v5_experiment_path("p2", "resolution_pilot_measurements.json"))
+    return report
+
+
+def _pilot_frames() -> dict:
+    """Pilot rows (pre-labels, kept candidates, region-estimator targets) with labels, groups
+    and the train / validation masks shared by the pilot evaluation and diagnostics."""
+    from alce.object_errors import baselines as b
+    from alce.object_errors.pilot_selection import PILOT_TRAIN, PILOT_VALIDATION
+
+    images, _ = _pilot_inputs()
+    part = images.set_index("image_id")["pilot_part"]
+    keys = ["image_id", "pred_id"]
+    prelabel_parts, candidate_parts, missing_parts = [], [], []
+    for split_name in DIAGNOSTIC_SPLITS:
+        tables = _load_diagnostic_tables(split_name)
+        prelabel_features, candidate_features = load_box_features(split_name)
+        groups = _groups(tables)
+        labels = tables["prelabel_errors"].drop(columns=["class_id", "confidence"])
+        prelabel_parts.append(
+            prelabel_features[prelabel_features["image_id"].isin(part.index)]
+            .merge(labels, on=keys, validate="one_to_one")
+            .join(groups, on="image_id")
+        )
+        candidate_labels = tables["candidates"][keys + ["is_missing_object", "size_bucket", *BOX]]
+        candidate_parts.append(
+            candidate_features[candidate_features["image_id"].isin(part.index)]
+            .merge(candidate_labels, on=keys, validate="one_to_one")
+            .join(groups, on="image_id")
+        )
+        missing = tables["missing_objects"]
+        missing_parts.append(
+            missing[
+                missing["image_id"].isin(part.index) & missing["is_region_estimator_target"]
+            ].join(groups, on="image_id")
+        )
+    prelabels = pd.concat(prelabel_parts, ignore_index=True)
+    candidates = pd.concat(candidate_parts, ignore_index=True)
+    region_targets = pd.concat(missing_parts, ignore_index=True)
+    prelabel_columns = b.feature_columns(load_box_features(DIAGNOSTIC_SPLITS[0])[0])
+    candidate_columns = b.feature_columns(load_box_features(DIAGNOSTIC_SPLITS[0])[1])
+    prelabel_train = (prelabels["image_id"].map(part) == PILOT_TRAIN).to_numpy()
+    candidate_train = (candidates["image_id"].map(part) == PILOT_TRAIN).to_numpy()
+    validation_images = images[images["pilot_part"] == PILOT_VALIDATION]
+    training_images = images[images["pilot_part"] == PILOT_TRAIN]
+    validation_targets = region_targets[
+        region_targets["image_id"].map(part) == PILOT_VALIDATION
+    ].reset_index(drop=True)
+    small_prelabel_rows = np.flatnonzero(
+        ~prelabel_train & (prelabels["size_bucket"] == "small").to_numpy()
+    )
+    small_candidate_rows = np.flatnonzero(
+        ~candidate_train & (candidates["size_bucket"] == "small").to_numpy()
+    )
+    small_target_rows = np.flatnonzero((validation_targets["size_bucket"] == "small").to_numpy())
+
+    return {
+        "images": images,
+        "part": part,
+        "prelabels": prelabels,
+        "candidates": candidates,
+        "region_targets": region_targets,
+        "validation_targets": validation_targets,
+        "prelabel_columns": prelabel_columns,
+        "candidate_columns": candidate_columns,
+        "prelabel_train": prelabel_train,
+        "candidate_train": candidate_train,
+        "training_images": training_images,
+        "validation_images": validation_images,
+        "small_prelabel_rows": small_prelabel_rows,
+        "small_candidate_rows": small_candidate_rows,
+        "small_target_rows": small_target_rows,
+    }
+
+
+def run_pilot_evaluate() -> dict:
+    """Small-object metrics per resolution and the pre-declared resolution decision."""
+    from alce.object_errors import baselines as b
+    from alce.object_errors.resolution_pilot import (
+        PRELABEL_PILOT_TARGETS,
+        box_dino_features,
+        load_extraction,
+        patch_table,
+        top_area_hits,
+    )
+
+    values = load_configuration("v5/pilot")
+    seed = int(values["seed"])
+    frames = _pilot_frames()
+    prelabels, candidates = frames["prelabels"], frames["candidates"]
+    region_targets, validation_targets = frames["region_targets"], frames["validation_targets"]
+    prelabel_columns, candidate_columns = frames["prelabel_columns"], frames["candidate_columns"]
+    prelabel_train, candidate_train = frames["prelabel_train"], frames["candidate_train"]
+    training_images, validation_images = frames["training_images"], frames["validation_images"]
+    small_prelabel_rows = frames["small_prelabel_rows"]
+    small_candidate_rows = frames["small_candidate_rows"]
+    small_target_rows = frames["small_target_rows"]
+
+    def prelabel_scores(features: pd.DataFrame) -> dict[str, np.ndarray]:
+        return {
+            name: b.fit_classifier(
+                features[prelabel_train], prelabels.loc[prelabel_train, column], seed
+            ).predict_proba(features)[:, 1]
+            for name, column in PRELABEL_PILOT_TARGETS.items()
+        }
+
+    def candidate_scores(features: pd.DataFrame) -> np.ndarray:
+        model = b.fit_classifier(
+            features[candidate_train], candidates.loc[candidate_train, "is_missing_object"], seed
+        )
+        return model.predict_proba(features)[:, 1]
+
+    prelabel_labels = {
+        name: prelabels[column].to_numpy(bool) for name, column in PRELABEL_PILOT_TARGETS.items()
+    }
+    candidate_labels = candidates["is_missing_object"].to_numpy(bool)
+    reference_prelabel = prelabel_scores(prelabels[prelabel_columns])
+    reference_candidate = candidate_scores(candidates[candidate_columns])
+
+    def macro(scores, rows):
+        return b.macro_average_precision(
+            {name: label[rows] for name, label in prelabel_labels.items()},
+            {name: score[rows] for name, score in scores.items()},
+        )(np.arange(len(rows)))
+
+    report: dict = {
+        "version": values["version"],
+        "pilot_images": {
+            "train": len(training_images),
+            "validation": len(validation_images),
+            "seed": seed,
+        },
+        "validation_counts": {
+            "small_prelabels": len(small_prelabel_rows),
+            "small_kept_candidates": len(small_candidate_rows),
+            "small_region_targets": len(small_target_rows),
+        },
+        "reference_without_dinov3": {
+            "a_small_macro_auprc": _round(macro(reference_prelabel, small_prelabel_rows)),
+            "b1_small_auprc": _round(
+                b.safe_average_precision(
+                    candidate_labels[small_candidate_rows],
+                    reference_candidate[small_candidate_rows],
+                )
+            ),
+        },
+        "resolutions": {},
+    }
+    scores_by_resolution = {}
+    budget = float(values["area_budget"])
+    for entry in values["resolutions"]:
+        name = entry["name"]
+        extraction = load_extraction(pilot_directory(name))
+        prelabel_dino = box_dino_features(extraction, prelabels, "prelabel", prelabel_train, values)
+        candidate_dino = box_dino_features(
+            extraction, candidates, "candidate", candidate_train, values
+        )
+        a_scores = prelabel_scores(pd.concat([prelabels[prelabel_columns], prelabel_dino], axis=1))
+        b1_scores = candidate_scores(
+            pd.concat([candidates[candidate_columns], candidate_dino], axis=1)
+        )
+        boxes_prelabel = prelabels[["image_id", *BOX, "confidence"]]
+        boxes_candidate = candidates[["image_id", *BOX, "confidence"]]
+        train_table, dino_columns, other_columns = patch_table(
+            extraction,
+            training_images,
+            boxes_prelabel,
+            boxes_candidate,
+            region_targets,
+            int(values["negative_patches_per_image"]),
+            seed,
+        )
+        validation_table, _, _ = patch_table(
+            extraction,
+            validation_images,
+            boxes_prelabel,
+            boxes_candidate,
+            region_targets,
+            None,
+            seed,
+        )
+        grid = extraction["maps"].shape[1:3]
+        b2_hits = {}
+        for variant, columns in (
+            ("with_dinov3", dino_columns + other_columns),
+            ("without_dinov3", other_columns),
+        ):
+            model = b.fit_classifier(train_table[columns], train_table["label"], seed)
+            scored = validation_table[["image_id", "cell"]].assign(
+                score=model.predict_proba(validation_table[columns])[:, 1]
+            )
+            b2_hits[variant] = top_area_hits(
+                scored, validation_targets, validation_images, grid, budget
+            )
+        scores_by_resolution[name] = {"a": a_scores, "b2": b2_hits["with_dinov3"]}
+        report["resolutions"][name] = {
+            "a_small_macro_auprc": _round(macro(a_scores, small_prelabel_rows)),
+            "a_small_auprc_per_target": {
+                target: _round(
+                    b.safe_average_precision(
+                        prelabel_labels[target][small_prelabel_rows],
+                        a_scores[target][small_prelabel_rows],
+                    )
+                )
+                for target in PRELABEL_PILOT_TARGETS
+            },
+            "b1_small_auprc": _round(
+                b.safe_average_precision(
+                    candidate_labels[small_candidate_rows], b1_scores[small_candidate_rows]
+                )
+            ),
+            "b2_small_recall_at_area_budget": {
+                variant: round(float(hits[small_target_rows].mean()), 4)
+                for variant, hits in b2_hits.items()
+            },
+            "b2_all_sizes_recall_at_area_budget": {
+                variant: round(float(hits.mean()), 4) for variant, hits in b2_hits.items()
+            },
+            "patch_grid": list(grid),
+            "train_patches": len(train_table),
+            "train_positive_patches": int(train_table["label"].sum()),
+        }
+
+    low, high = (entry["name"] for entry in values["resolutions"])
+    resamples = int(values["bootstrap"]["resamples"])
+    bootstrap_seed = int(values["bootstrap"]["seed"])
+    a_bootstrap = b.GroupBootstrap(
+        prelabels["group_id"].to_numpy()[small_prelabel_rows], resamples, bootstrap_seed
+    )
+
+    def a_metric(resolution):
+        labels_small = {k: v[small_prelabel_rows] for k, v in prelabel_labels.items()}
+        scores_small = {
+            k: v[small_prelabel_rows] for k, v in scores_by_resolution[resolution]["a"].items()
+        }
+        return b.macro_average_precision(labels_small, scores_small)
+
+    b2_bootstrap = b.GroupBootstrap(
+        validation_targets["group_id"].to_numpy()[small_target_rows], resamples, bootstrap_seed
+    )
+    comparison = {
+        "a_small_macro_auprc": b.paired_difference(
+            a_bootstrap, a_metric(high), a_metric(low), len(small_prelabel_rows)
+        ),
+        "b2_small_recall_at_area_budget": b.paired_difference(
+            b2_bootstrap,
+            lambda index, h=scores_by_resolution[high]["b2"][small_target_rows]: float(
+                h[index].mean()
+            ),
+            lambda index, h=scores_by_resolution[low]["b2"][small_target_rows]: float(
+                h[index].mean()
+            ),
+            len(small_target_rows),
+        ),
+    }
+    report["comparison"] = {f"{high}_minus_{low}": comparison}
+    report["decision"] = _resolution_decision(comparison, values, low, high)
+    write_json(report, v5_experiment_path("p2", "resolution_pilot.json"))
+    return report
+
+
+def _resolution_decision(comparison: dict, values: dict, low: str, high: str) -> dict:
+    """Apply the rule declared in configs/v5/pilot.yaml (before the pilot ran)."""
+    measurements_path = v5_experiment_path("p2", "resolution_pilot_measurements.json")
+    measurements = json.loads(measurements_path.read_text(encoding="utf-8"))
+    budget = values["budget"]
+    images = float(budget["full_extraction_images"])
+    feasibility = {}
+    for name, measured in measurements.items():
+        hours = images / measured["throughput_images_per_second_end_to_end"] / 3600
+        gigabytes = images * measured["bytes_per_image"]["patch_map_pca_float16"] / 1e9
+        feasibility[name] = {
+            "full_extraction_gpu_hours_on_pilot_device": round(hours, 2),
+            "dense_cache_gigabytes": round(gigabytes, 2),
+            "fits_budget": hours <= budget["maximum_gpu_hours"]
+            and gigabytes <= budget["maximum_dense_cache_gigabytes"],
+        }
+    intervals = [comparison[key]["ci95"] for key in comparison]
+    improves = [low_bound is not None and low_bound > 0 for low_bound, _ in intervals]
+    harms = [high_bound is not None and high_bound < 0 for _, high_bound in intervals]
+    choose_high = any(improves) and not any(harms) and feasibility[high]["fits_budget"]
+    return {
+        "rule": "high resolution if CI > 0 on at least one primary metric, no primary CI "
+        "entirely < 0, and the full extraction fits the budget",
+        "primary_ci_above_zero": dict(zip(comparison, improves, strict=True)),
+        "primary_ci_below_zero": dict(zip(comparison, harms, strict=True)),
+        "feasibility": feasibility,
+        "chosen_resolution": high if choose_high else low,
+        "device_note": "throughput measured on the pilot device; Kaggle T4 not measured",
+    }
+
+
+def run_pilot_diagnose() -> dict:
+    """Diagnostics on the pilot (do not change the primary metric or the decision): recall at
+    several area budgets, spatial-prior / coordinate-only baselines, checks of the region
+    area, cell matching and recall denominator, and the prevalence behind each AUPRC."""
+    from alce.object_errors import baselines as b
+    from alce.object_errors.patch_features import cell_centers_hit, coverage_maps
+    from alce.object_errors.resolution_pilot import (
+        PRELABEL_PILOT_TARGETS,
+        load_extraction,
+        patch_table,
+        ranked_hits,
+        spatial_prior_scores,
+        top_area_hits,
+    )
+
+    values = load_configuration("v5/pilot")
+    seed = int(values["seed"])
+    budgets = [float(value) for value in values["diagnostic_area_budgets"]]
+    frames = _pilot_frames()
+    prelabels, candidates = frames["prelabels"], frames["candidates"]
+    validation_images, training_images = frames["validation_images"], frames["training_images"]
+    targets = frames["validation_targets"]
+    small = frames["small_target_rows"]
+    report: dict = {
+        "note": "Diagnostics only: the primary metric (recall at area_budget) and the decision "
+        "in resolution_pilot.json are unchanged.",
+        "denominator": {
+            "validation_images": len(validation_images),
+            "region_targets_all_sizes": len(targets),
+            "region_targets_small": len(small),
+            "images_with_small_region_target": int(targets.iloc[small]["image_id"].nunique()),
+            "region_target_groups": targets["missing_group"].value_counts().to_dict(),
+        },
+        "prevalence_small_validation_prelabels": {},
+        "resolutions": {},
+    }
+    validation_prelabels = np.flatnonzero(~frames["prelabel_train"])
+    small_prelabels = frames["small_prelabel_rows"]
+    for target, column in PRELABEL_PILOT_TARGETS.items():
+        report["prevalence_small_validation_prelabels"][target] = {
+            "positives": int(prelabels[column].to_numpy()[small_prelabels].sum()),
+            "prevalence_small": round(
+                float(prelabels[column].to_numpy()[small_prelabels].mean()), 4
+            ),
+            "prevalence_all_sizes": round(
+                float(prelabels[column].to_numpy()[validation_prelabels].mean()), 4
+            ),
+            "note": "AUPRC of a random ranking equals the prevalence",
+        }
+    boxes_prelabel = prelabels[["image_id", *BOX, "confidence"]]
+    boxes_candidate = candidates[["image_id", *BOX, "confidence"]]
+    for entry in values["resolutions"]:
+        name = entry["name"]
+        extraction = load_extraction(pilot_directory(name))
+        grid = tuple(extraction["maps"].shape[1:3])
+        rows_count, columns_count = grid
+        train_table, dino_columns, other_columns = patch_table(
+            extraction,
+            training_images,
+            boxes_prelabel,
+            boxes_candidate,
+            frames["region_targets"],
+            int(values["negative_patches_per_image"]),
+            seed,
+        )
+        validation_table, _, _ = patch_table(
+            extraction,
+            validation_images,
+            boxes_prelabel,
+            boxes_candidate,
+            frames["region_targets"],
+            None,
+            seed,
+        )
+        cells = validation_table[["image_id", "cell"]]
+        scores = {}
+        for variant, columns in (
+            ("with_dinov3", dino_columns + other_columns),
+            ("without_dinov3_position_and_box_coverage", other_columns),
+            ("coordinate_only", ["row_share", "column_share"]),
+            ("dinov3_only", dino_columns),
+        ):
+            model = b.fit_classifier(train_table[columns], train_table["label"], seed)
+            scores[variant] = model.predict_proba(validation_table[columns])[:, 1]
+        # the training table keeps every positive cell but only sampled negatives: rebuild a
+        # full-grid table on pilot-train for the frequency prior
+        full_train, _, _ = patch_table(
+            extraction,
+            training_images,
+            boxes_prelabel,
+            boxes_candidate,
+            frames["region_targets"],
+            None,
+            seed,
+        )
+        scores["spatial_prior_frequency"] = spatial_prior_scores(full_train, cells)
+        recall = {}
+        verification = {}
+        for variant, variant_scores in scores.items():
+            scored = cells.assign(score=variant_scores)
+            recall[variant] = {}
+            for budget in budgets:
+                hits = top_area_hits(scored, targets, validation_images, grid, budget)
+                if variant == "with_dinov3":
+                    check = ranked_hits(scored, targets, validation_images, grid, budget)
+                    verification[str(budget)] = int((hits != check).sum())
+                recall[variant][str(budget)] = {
+                    "small": round(float(hits[small].mean()), 4),
+                    "all_sizes": round(float(hits.mean()), 4),
+                }
+        selected = {
+            str(budget): {
+                "cells_per_image": int(np.ceil(budget * rows_count * columns_count)),
+                "inspected_area_share": round(
+                    np.ceil(budget * rows_count * columns_count) / (rows_count * columns_count), 4
+                ),
+            }
+            for budget in budgets
+        }
+        # where do small region targets sit relative to the boxes the model sees?
+        sizes = validation_images.set_index("image_id")
+        covered_candidate, covered_prelabel, shared_cell = [], [], []
+        candidates_by_image = dict(tuple(boxes_candidate.groupby("image_id")))
+        prelabels_by_image = dict(tuple(boxes_prelabel.groupby("image_id")))
+        empty = boxes_candidate.iloc[:0]
+        for image_id, image_targets in targets.iloc[small].groupby("image_id"):
+            width, height = int(sizes.at[image_id, "width"]), int(sizes.at[image_id, "height"])
+            row, column = cell_centers_hit(
+                image_targets[["center_x", "center_y"]].to_numpy(float),
+                width,
+                height,
+                rows_count,
+                columns_count,
+            )
+            for boxes, store in (
+                (candidates_by_image.get(image_id, empty), covered_candidate),
+                (prelabels_by_image.get(image_id, empty), covered_prelabel),
+            ):
+                covered, _ = coverage_maps(
+                    boxes[BOX].to_numpy(float),
+                    boxes["confidence"].to_numpy(float),
+                    width,
+                    height,
+                    rows_count,
+                    columns_count,
+                )
+                store.extend(covered[row, column].tolist())
+            flat = row * columns_count + column
+            counts = pd.Series(flat).value_counts()
+            shared_cell.extend((pd.Series(flat).map(counts) > 1).tolist())
+        target_rows = (
+            targets.iloc[small]["center_y"]
+            / sizes.loc[targets.iloc[small]["image_id"], "height"].to_numpy()
+        )
+        report["resolutions"][name] = {
+            "grid": list(grid),
+            "recall_by_area_budget": recall,
+            "random_ranking_expected_recall": {
+                str(budget): selected[str(budget)]["inspected_area_share"] for budget in budgets
+            },
+            "selected_cells": selected,
+            "verification_mismatches_against_independent_ranking": verification,
+            "small_targets_centre_cell": {
+                "covered_by_kept_candidate": round(float(np.mean(covered_candidate)), 4),
+                "covered_by_prelabel": round(float(np.mean(covered_prelabel)), 4),
+                "shares_cell_with_another_target": round(float(np.mean(shared_cell)), 4),
+                "vertical_position_quantiles": {
+                    f"q{int(q * 100):02d}": round(float(target_rows.quantile(q)), 3)
+                    for q in (0.1, 0.25, 0.5, 0.75, 0.9)
+                },
+            },
+        }
+    write_json(report, v5_experiment_path("p2", "resolution_pilot_diagnostics.json"))
+    return report
