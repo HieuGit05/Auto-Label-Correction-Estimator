@@ -1807,6 +1807,18 @@ def v5_corruption_experiment(
     typer.echo(f"written to {v5_experiment_path('p4_1', 'corruption_development_report.json')}")
 
 
+@app.command("v5-retake-diagnostics")
+def v5_retake_diagnostics() -> None:
+    """P4.2 S0: retake-alignment diagnostics on the locked V5 artifacts (old formula, routes,
+    box-level corruption, cal-B level cut points, missing-object separability, count
+    recalibration potential). No model is trained; final_test is not read."""
+    from alce.object_errors.commands import v5_experiment_path
+    from alce.object_errors.retake_diagnostics import run_retake_diagnostics
+
+    run_retake_diagnostics()
+    typer.echo(f"written to {v5_experiment_path('p4_2', 'retake_diagnostics_report.json')}")
+
+
 for _registered in app.registered_commands:
     _name = _registered.name or _registered.callback.__name__.replace("_", "-")
     _registered.callback = timed(_name, _registered.callback)

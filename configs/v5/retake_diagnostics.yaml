@@ -1,0 +1,55 @@
+# ALCE V5 P4.2 S0: retake-alignment diagnostics. Written before the diagnostics were run.
+# No model is trained or locked, the V5 baseline artifacts (P0-P4.1) are only read, final_test
+# is not read. GT is used offline only (targets, evaluation). Outputs: experiments/v5/p4_2/.
+version: v5-retake-diagnostics-1
+seed: 42
+
+# (1) The pre-retake (V3 demo) effort formula, on the same images:
+# C_AI = scan + verify * N_pred + add * N_add + delete * N_delete + resize * N_resize
+#        + relabel * N_relabel, profile base_v1 of configs/cost_profiles.yaml, RESIZE at the old
+# fixed rule IoU < 0.85. Observed = GT counts; "with V5 components" = V5 expected counts.
+old_formula:
+  cost_profile: base_v1
+  observed_resize_column: observed__resize_count_iou_085
+  good_bad_pairs:                         # (low-effort group, high-effort group) for AUROC
+    - [natural_good, natural_bad]
+    - [dense_good, sparse_bad]            # the demo case: a good dense image vs a bad sparse one
+    - [dense_good, dense_bad]
+
+# (2) Routes by challenge group. Display mapping of the four internal workflows onto the three
+# output decisions (team-lead decision 6); the cost model is unchanged.
+decisions:
+  quick_review: quick_review
+  targeted_model: correction
+  targeted_confidence: correction
+  targeted_oracle: correction
+  full_review: correction
+  manual: manual_annotation
+route_columns: [route__cost_sensitive, route__quality_constrained_main, route__oracle]
+challenge_groups: [natural_good, natural_bad, dense_good, dense_bad, sparse_good, sparse_bad]
+
+# (3) Box-level view of the controlled corruption: the P4.1 generator and development sample,
+# re-scored with the locked head A and its cal-A calibration (no refit). Two levels are enough
+# to read the mechanism.
+corruption_boxes:
+  fractions: [0.0, 0.5, 1.0]
+  duplicate_overlap_iou: 0.9              # a "near-exact copy" in the training-coverage check
+
+# (4) Prediction-side Low / Medium / High cut points tuned on cal-B (the GT level definition
+# stays 0.2 / 0.6). Objective: macro F1 on cal-B. Grid: predicted-score quantiles of cal-B.
+level_thresholds:
+  quantile_grid_step: 0.01
+  objective: macro_f1
+
+# (5) Separability of images by their real number of missed objects.
+missing_separability:
+  missing_count_bins: [0, 1, 3, 6, 11, 1000]      # [0], [1-2], [3-5], [6-10], [11+]
+  prelabel_count_bins: [0, 5, 10, 20, 30, 1000]
+  many_missing_from: 6                             # "many" = more than 5 missed objects
+  predicted_decile_count: 10
+
+# (6) Count-calibration potential (exploratory, not locked): isotonic recalibration of the B2
+# share on top of the locked cal-A map, cross-fitted over group folds of estimator_val, and a
+# fit on all of estimator_val applied to cal-B.
+count_recalibration:
+  folds: 5
