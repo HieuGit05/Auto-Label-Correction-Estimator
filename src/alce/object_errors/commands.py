@@ -498,6 +498,32 @@ def load_box_features(
     return prelabels, candidates
 
 
+KEYS = ["image_id", "pred_id"]
+IMAGE_CONTEXT = ["group_id", "time_of_day", "weather"]
+
+
+def prelabel_training_frame(name: str, tables: dict, prelabel_features: pd.DataFrame):
+    """GT-free pre-label features joined with their offline labels and image context."""
+    labels = tables["prelabel_errors"].drop(columns=["class_id", "confidence"])
+    frame = prelabel_features.merge(labels, on=KEYS, how="inner", validate="one_to_one")
+    if len(frame) != len(prelabel_features):
+        raise ValueError(f"{name}: pre-label features and supervision do not align")
+    return frame.join(_image_context(tables), on="image_id")
+
+
+def candidate_training_frame(name: str, tables: dict, candidate_features: pd.DataFrame):
+    """GT-free kept-candidate features joined with the B1 label and image context."""
+    labels = tables["candidates"][KEYS + ["is_missing_object", "size_bucket", *BOX]]
+    frame = candidate_features.merge(labels, on=KEYS, how="inner", validate="one_to_one")
+    if len(frame) != len(candidate_features):
+        raise ValueError(f"{name}: candidate features and supervision do not align")
+    return frame.join(_image_context(tables), on="image_id")
+
+
+def _image_context(tables) -> pd.DataFrame:
+    return tables["image_summary"].set_index("image_id")[IMAGE_CONTEXT]
+
+
 def run_baselines(overwrite_features: bool) -> dict:
     from alce.object_errors import baselines as b
 
@@ -506,23 +532,12 @@ def run_baselines(overwrite_features: bool) -> dict:
     train, validation = "estimator_train", "estimator_val"
     tables = {name: _load_diagnostic_tables(name) for name in (train, validation)}
     features = {name: load_box_features(name, overwrite_features) for name in (train, validation)}
-    keys = ["image_id", "pred_id"]
 
     def prelabel_frame(name):
-        prelabel_features, _ = features[name]
-        labels = tables[name]["prelabel_errors"].drop(columns=["class_id", "confidence"])
-        frame = prelabel_features.merge(labels, on=keys, how="inner", validate="one_to_one")
-        if len(frame) != len(prelabel_features):
-            raise ValueError(f"{name}: pre-label features and supervision do not align")
-        return frame.join(_groups(tables[name]), on="image_id")
+        return prelabel_training_frame(name, tables[name], features[name][0])
 
     def candidate_frame(name):
-        _, candidate_features = features[name]
-        labels = tables[name]["candidates"][keys + ["is_missing_object", "size_bucket", *BOX]]
-        frame = candidate_features.merge(labels, on=keys, how="inner", validate="one_to_one")
-        if len(frame) != len(candidate_features):
-            raise ValueError(f"{name}: candidate features and supervision do not align")
-        return frame.join(_groups(tables[name]), on="image_id")
+        return candidate_training_frame(name, tables[name], features[name][1])
 
     columns = b.feature_columns(features[train][0])
     train_prelabels, validation_prelabels = prelabel_frame(train), prelabel_frame(validation)

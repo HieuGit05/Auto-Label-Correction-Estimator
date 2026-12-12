@@ -1,0 +1,30 @@
+# ALCE V5 P3 heads A (object errors), B1 (candidates), B2 (uncovered regions).
+# Fit on estimator_train, model selection on estimator_val; no calibration / final_test use.
+version: v5-heads-1
+seed: 42
+feature_directory: derived/v5/features      # under the data path; parts from v5 extraction
+
+object_heads:                                 # A and B1: LightGBM, fixed parameters (P2)
+  dino_box_components: 32                     # PCA per inside / ring embedding, fit on train
+  variants: [handcrafted, handcrafted_plus_dinov3, dinov3_only]
+
+region_head:                                  # B2: dilated CNN, heatmap + Poisson count
+  variants: [full, without_dinov3, dinov3_only]
+  width: 96
+  dilations: [1, 2, 4, 8, 1]
+  epochs: 12                                  # best epoch kept by validation loss
+  batch_size: 32
+  learning_rate: 0.001
+  weight_decay: 0.0001
+  positive_weight: 20.0                       # cells holding a target are ~0.1% of cells
+  count_loss_weight: 1.0
+
+evaluation:
+  area_budget: 0.10                           # RQ2 primary (declared in the plan)
+  diagnostic_area_budgets: [0.02, 0.05, 0.10, 0.20]
+  calibration_bins: 10
+  failure_cases_per_kind: 15
+  subgroups: [size_bucket, class_id, time_of_day, weather]
+  minimum_subgroup_positives: 20              # smaller subgroups are listed but not compared
+
+bootstrap: {resamples: 2000, seed: 42}

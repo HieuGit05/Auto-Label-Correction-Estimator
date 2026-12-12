@@ -1702,6 +1702,38 @@ def v5_prepare_feature_source(
     typer.echo(run_prepare_feature_source(output))
 
 
+@app.command("v5-train-object-heads")
+def v5_train_object_heads() -> None:
+    """P3: heads A (flat + hierarchical) and B1, with / without DINOv3 box features."""
+    from alce.object_errors.heads_experiment import run_object_heads
+
+    typer.echo(run_object_heads())
+
+
+@app.command("v5-train-region-heads")
+def v5_train_region_heads(
+    variants: Annotated[
+        list[str] | None, typer.Option(help="full / without_dinov3 / dinov3_only")
+    ] = None,
+    device: Annotated[str, typer.Option(help="torch device")] = "cuda",
+) -> None:
+    """P3: head B2 (heatmap + Poisson count) on the DINOv3 patch maps."""
+    from alce.object_errors.heads_experiment import run_region_heads
+
+    report = run_region_heads(variants, device)
+    typer.echo({name: entry["best_epoch"] for name, entry in report.items()})
+
+
+@app.command("v5-heads-report")
+def v5_heads_report() -> None:
+    """P3: RQ1-RQ3, DINOv3 ablation per branch, subgroups, calibration, failure cases."""
+    from alce.object_errors.commands import v5_experiment_path
+    from alce.object_errors.heads_report import run_heads_report
+
+    run_heads_report()
+    typer.echo(f"written to {v5_experiment_path('p3', 'ablation.json')}")
+
+
 for _registered in app.registered_commands:
     _name = _registered.name or _registered.callback.__name__.replace("_", "-")
     _registered.callback = timed(_name, _registered.callback)
