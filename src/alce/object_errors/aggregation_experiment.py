@@ -174,8 +174,9 @@ def make_context(name, calibrated, tables, sizes, ground_truth, buckets, paramet
 # --- one configuration -------------------------------------------------------------------------
 
 
-def run_configuration(
-    context: SplitContext,
+def predicted_configuration(
+    calibrated: dict,
+    sizes: pd.DataFrame,
     settings: dict,
     parameters: WorkflowParameters,
     p1: dict,
@@ -183,14 +184,14 @@ def run_configuration(
     glance: float,
     verify: float,
     source: str,
-    with_baselines: bool = False,
 ) -> dict:
-    """Predicted and realized per-image frames of every workflow for one setting."""
+    """The GT-free half of one setting: missing counts, regions, expectations, expected error
+    entries, model flags and the predicted per-image frame of every workflow. Offline evaluation
+    (`run_configuration`) and the P6 serving engine both call this function."""
     region_settings = settings["regions"]
     region_size = region_settings["size_bucket"]
-    calibrated = context.calibrated
     counts = engine.missing_count_split(calibrated, source)
-    regions = engine.build_regions(calibrated, context.sizes, region_settings, side)
+    regions = engine.build_regions(calibrated, sizes, region_settings, side)
     kept, merged, unlocated, raw_mass = engine.located_missing(calibrated, regions, counts)
     targets = load_configuration("v5/targets")
     expectations = engine.image_expectations(
@@ -215,6 +216,38 @@ def run_configuration(
         p1["efforts"],
         {"model": (targeted, flags, None)},
     ).set_index("image_id")
+    return {
+        "counts": counts,
+        "regions": regions,
+        "kept_regions": kept,
+        "merged": merged,
+        "unlocated": unlocated,
+        "raw_region_mass": raw_mass,
+        "expectations": expectations,
+        "expected_entries": expected,
+        "flags": flags,
+        "predicted": predicted,
+    }
+
+
+def run_configuration(
+    context: SplitContext,
+    settings: dict,
+    parameters: WorkflowParameters,
+    p1: dict,
+    side: int,
+    glance: float,
+    verify: float,
+    source: str,
+    with_baselines: bool = False,
+) -> dict:
+    """Predicted and realized per-image frames of every workflow for one setting."""
+    prediction = predicted_configuration(
+        context.calibrated, context.sizes, settings, parameters, p1, side, glance, verify, source
+    )
+    kept, flags = prediction["kept_regions"], prediction["flags"]
+    predicted = prediction["predicted"]
+    targeted = engine.targeted_parameters(parameters, glance, verify)
     flag_set, flagged_entries = policy.realized_flags(flags, kept, context.entries, targeted)
     variants = {"model": (targeted, flag_set, flagged_entries)}
     if with_baselines:
@@ -248,18 +281,7 @@ def run_configuration(
     realized["manual__residual_critical_errors"] = policy.manual_residual_critical(
         context.critical_size_counts, manual, realized.index
     )
-    return {
-        "counts": counts,
-        "regions": regions,
-        "kept_regions": kept,
-        "merged": merged,
-        "unlocated": unlocated,
-        "raw_region_mass": raw_mass,
-        "expectations": expectations,
-        "flags": flags,
-        "predicted": predicted,
-        "realized": realized,
-    }
+    return {**prediction, "realized": realized}
 
 
 def mean_policy_objective(result: dict) -> float:

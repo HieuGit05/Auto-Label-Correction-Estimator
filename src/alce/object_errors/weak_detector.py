@@ -24,7 +24,6 @@ from alce.object_errors.aggregation_experiment import (
     p1_protocol,
     run_configuration,
 )
-from alce.object_errors.box_rules import apply_box_rules
 from alce.object_errors.commands import (
     git_commit,
     load_supervision_tables,
@@ -34,7 +33,7 @@ from alce.object_errors.commands import (
     write_json,
 )
 from alce.object_errors.effort_score import correction_ratio, effort_score
-from alce.object_errors.retake_alignment import BOX, CONTEXT, Context, _log
+from alce.object_errors.retake_alignment import Context, _log
 
 PREDICTION_FIELDS = ["image_id", "pred_id", "x1", "y1", "x2", "y2", "class_id", "confidence"]
 COUNTS = {
@@ -146,32 +145,13 @@ def pretrained_predictions(
 
 
 def calibrated_scores(context: Context, predictions, sizes, locked) -> dict:
-    """Raw locked-head scores of arbitrary predictions, calibrated, with the box rules."""
-    from alce.object_errors.corruption_experiment import locked_prelabel_scores
-    from alce.object_errors.retake_alignment import variant_raw_scores_with_context
+    """Raw locked-head scores of arbitrary predictions, calibrated, with the box rules (the
+    shared serving path, inference_engine.calibrated_prediction_scores)."""
+    from alce.object_errors.inference_engine import calibrated_prediction_scores
 
-    raw = variant_raw_scores_with_context(
-        predictions[PREDICTION_FIELDS], sizes, locked, context.device
+    return calibrated_prediction_scores(
+        predictions, sizes, locked, context.locked_calibrator, context.aggregation, context.device
     )
-    prelabels = locked_prelabel_scores(raw["prelabel_features"], locked).merge(
-        raw["prelabel_boxes"][["image_id", "pred_id", *CONTEXT]], on=["image_id", "pred_id"]
-    )
-    boxes = raw["kept_boxes"]
-    candidates = raw["candidates"].merge(
-        boxes[boxes["kind"] == "candidate"][["image_id", "pred_id", "confidence", *BOX]],
-        on=["image_id", "pred_id"],
-        how="left",
-        validate="one_to_one",
-    )
-    calibrated = context.locked_calibrator.apply(
-        {
-            "prelabels": prelabels,
-            "candidates": candidates,
-            "images": raw["images"],
-            "region": raw["region"],
-        }
-    )
-    return apply_box_rules(calibrated, context.aggregation)
 
 
 def evaluate_detector(context: Context, name: str, predictions, images, locked) -> dict:

@@ -1,0 +1,44 @@
+# V5 P6: serving the locked P5 pipeline (API, demo, CVAT export). Nothing here changes a model,
+# threshold, cost model, severity or decision policy: those come from models/v5/final.
+version: v5-serving-1
+
+# Files the engine needs at run time; their sha256 go to models/v5/serving/manifest.json and are
+# verified when the engine starts. Paths are relative to the configured roots.
+manifest_files:
+  models:
+    - detector/yolo26s_bdd/weights/best.pt
+    - v5/heads/object_error_head_handcrafted.joblib
+    - v5/heads/candidate_head_handcrafted.joblib
+    - v5/heads/region_head_without_dinov3.pt
+    - v5/p4/count_baseline_lightgbm.joblib
+    - v5/final/final_protocol.json
+    - v5/final/locked_protocol.json
+    - v5/final/retake_acceptance_protocol.json
+    - v5/final/severity_priors.json
+    - v5/final/severity_relabel_confusion.json
+  experiments:
+    - v5/p1/diagnostics.json                  # P1 constant workflow efforts (read by the engine)
+    - v5/p5/final_evaluation_report.json      # Experiments page / Evaluation Mode (display only)
+    - v5/p5/per_image_final_test.parquet
+    - v5/p5/boxes_final_test.parquet
+    - v5/p5/missing_kept_regions_final_test.parquet
+    - v5/p5/missing_merged_final_test.parquet
+    - v5/p5/demo_cases.json
+  configs:
+    - detector.yaml
+    - v5/aggregation.yaml
+    - v5/workflow.yaml
+    - v5/targets.yaml
+    - v5/severity.yaml
+    - v5/heads.yaml
+    - v5/serving.yaml
+
+# B2 cell grid of the locked region head: read from the P5 final_test region scores (shape check)
+region_grid_source: data/derived/v5/p5/final_test/region_scores.npz
+
+parity:
+  random_images: 20          # final_test images added to the demo cases, drawn with the seed below
+  seed: 42
+  absolute_tolerance: 1.0e-6 # float32 B2 / LightGBM differences between batch and single-image runs
+  detector_rerun: true       # level (b): YOLO26s re-run from the image files (reported, not tuned)
+  output: v5/p6               # under paths.experiments

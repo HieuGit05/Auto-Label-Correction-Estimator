@@ -49,7 +49,7 @@ from alce.object_errors.effort_score import correction_ratio, effort_score
 from alce.object_errors.followup_analysis import followup_settings
 from alce.object_errors.head_calibration import HeadCalibration
 from alce.object_errors.head_scoring import aggregation_settings
-from alce.object_errors.heads_experiment import heads_settings, model_directory
+from alce.object_errors.heads_experiment import model_directory
 from alce.object_errors.protocol_provenance import provenance
 from alce.object_errors.workflow_cost import WorkflowParameters
 
@@ -264,12 +264,23 @@ RAW_PRELABEL_COLUMNS = (
 )
 
 
-def locked_prelabel_scores(prelabel_features: pd.DataFrame, locked: dict) -> pd.DataFrame:
-    """Raw scores of the locked head A (image_id, pred_id, raw_<part>)."""
-    import joblib
+def locked_prelabel_scores(
+    prelabel_features: pd.DataFrame, locked: dict, head=None
+) -> pd.DataFrame:
+    """Raw scores of the locked head A (image_id, pred_id, raw_<part>). `head` is the loaded
+    head A (serving); by default it is read from the locked checkpoint."""
+    if head is None:
+        import joblib
 
-    heads = locked["selected_heads"]
-    head = joblib.load(model_directory() / f"object_error_head_{heads['object_error_head']}.joblib")
+        heads = locked["selected_heads"]
+        head = joblib.load(
+            model_directory() / f"object_error_head_{heads['object_error_head']}.joblib"
+        )
+    if prelabel_features.empty:  # an image without pre-labels (serving): LightGBM needs rows
+        scores = prelabel_features[["image_id", "pred_id"]].copy()
+        for column in RAW_PRELABEL_COLUMNS:
+            scores[f"raw_{column}"] = pd.Series(dtype=float)
+        return scores
     return raw_prelabel_scores(prelabel_features, head.predict(prelabel_features))
 
 
@@ -280,39 +291,44 @@ def raw_prelabel_scores(prelabel_features: pd.DataFrame, predicted: pd.DataFrame
     return scores
 
 
-def variant_raw_scores(predictions, variant_sizes, locked, device: str) -> dict:
+def variant_raw_scores(predictions, variant_sizes, locked, device: str, models=None) -> dict:
     """Everything except head A, computed once per variant set: box features, raw B1, raw
-    LightGBM count, raw B2 maps and counts (locked P3 heads, P2 count baseline)."""
-    import joblib
+    LightGBM count, raw B2 maps and counts (locked P3 heads, P2 count baseline). `models`
+    (LockedHeadModels) is loaded from the locked checkpoints when not given."""
     import torch
 
     from alce.object_errors import region_estimator as r
     from alce.object_errors.box_features import prediction_boxes, split_box_features
     from alce.object_errors.candidate_preprocessing import CandidateFilterParameters
+    from alce.object_errors.locked_models import LockedHeadModels
 
+    if models is None:
+        models = LockedHeadModels.load(locked, device)
     threshold = float(load_configuration("detector")["predict"]["prelabel_confidence_threshold"])
     targets = load_configuration("v5/targets")
     filter_parameters = CandidateFilterParameters.from_mapping(targets["candidates"])
     heads = locked["selected_heads"]
+    if heads != models.selected_heads:
+        raise ValueError("loaded head models differ from the locked selected heads")
     fields = predictions[PREDICTION_FIELDS]
     prelabel_features, candidate_features = split_box_features(
         fields, variant_sizes, threshold, filter_parameters
     )
     _log(f"features: {len(prelabel_features)} pre-labels, {len(candidate_features)} candidates")
-    candidate_model = joblib.load(
-        model_directory() / f"candidate_head_{heads['candidate_head']}.joblib"
-    )
+    candidate_model = models.candidate_head
     candidate_scores = candidate_features[["image_id", "pred_id", "class_id"]].copy()
-    candidate_scores["raw_p_missing"] = candidate_model.predict_proba(
-        candidate_features[candidate_model.feature_name_]
-    )[:, 1]
-    image_ids = pd.Index(variant_sizes["image_id"], name="image_id")
-    count_model = joblib.load(
-        resolve_path("models") / "v5" / "p4" / "count_baseline_lightgbm.joblib"
+    candidate_scores["raw_p_missing"] = (
+        candidate_model.predict_proba(candidate_features[candidate_model.feature_name_])[:, 1]
+        if len(candidate_features)  # an image without candidates (serving): no rows to score
+        else np.zeros(0)
     )
+    image_ids = pd.Index(variant_sizes["image_id"], name="image_id")
     aggregates = b.image_aggregate_features(prelabel_features, candidate_features, image_ids)
     images = pd.DataFrame(
-        {"image_id": image_ids, "raw_lightgbm_add": count_model.predict(aggregates.loc[image_ids])}
+        {
+            "image_id": image_ids,
+            "raw_lightgbm_add": models.count_baseline.predict(aggregates.loc[image_ids]),
+        }
     )
     # B2 (without DINOv3: box coverage channels + coordinates)
     boxes = prediction_boxes(fields, threshold, filter_parameters).merge(
@@ -326,23 +342,15 @@ def variant_raw_scores(predictions, variant_sizes, locked, device: str) -> dict:
         grid,
     )
     variant = heads["region_head"]
-    head_values = heads_settings()
-    training = r.TrainingSettings.from_configuration(
-        head_values["region_head"], int(head_values["seed"])
-    )
-    network = r.build_network(r.channel_count(variant, 0), training.width, training.dilations)
-    state = torch.load(
-        model_directory() / f"region_head_{variant}.pt", map_location="cpu", weights_only=True
-    )
-    network.load_state_dict(state)
-    network.to(device).eval()
+    network = models.region_network
+    batch_size = models.region_batch_size
     probabilities = np.zeros((len(variant_sizes), *grid), np.float32)
     counts = np.zeros(len(variant_sizes), np.float32)
     with torch.no_grad():
-        for start in range(0, len(variant_sizes), training.batch_size):
-            chosen = slice(start, start + training.batch_size)
+        for start in range(0, len(variant_sizes), batch_size):
+            chosen = slice(start, start + batch_size)
             inputs = r.assemble_inputs(None, channels[chosen], grid, variant)
-            logits, log_rate = network(torch.from_numpy(inputs).to(device))
+            logits, log_rate = network(torch.from_numpy(inputs).to(models.device))
             probabilities[chosen] = torch.sigmoid(logits).cpu().numpy()
             counts[chosen] = torch.exp(log_rate).cpu().numpy()
     _log("heads scored")

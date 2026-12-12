@@ -1919,6 +1919,35 @@ def v5_final_evaluation(
     typer.echo(json.dumps(report["acceptance_final_test"]["status_counts"]))
 
 
+@app.command("v5-serving-manifest")
+def v5_serving_manifest() -> None:
+    """P6: write models/v5/serving/manifest.json (sha256 of every run-time artifact of the
+    serving engine) after verifying the locked P5 artifacts."""
+    from alce.object_errors.serving_artifacts import build_serving_manifest
+
+    manifest = build_serving_manifest()
+    typer.echo(f"{len(manifest['files'])} files, region grid {manifest['region_grid']}")
+
+
+@app.command("v5-serving-parity")
+def v5_serving_parity(
+    device: Annotated[str, typer.Option(help="torch device for B2 and the detector")] = "cuda",
+) -> None:
+    """P6: parity of the serving engine with the locked P5 outputs on final_test images
+    (read-only comparison; nothing is tuned). Writes
+    experiments/v5/p6/serving_parity_<device>.json
+    ("cuda" and "cpu" are reported separately)."""
+    from alce.object_errors.serving_artifacts import run_serving_parity
+
+    report = run_serving_parity(device)
+    summary = {
+        key: value.get("passes")
+        for key, value in report["level_a_cached_predictions"].items()
+        if isinstance(value, dict) and "passes" in value
+    }
+    typer.echo(json.dumps(summary))
+
+
 for _registered in app.registered_commands:
     _name = _registered.name or _registered.callback.__name__.replace("_", "-")
     _registered.callback = timed(_name, _registered.callback)

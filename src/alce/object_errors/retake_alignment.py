@@ -77,7 +77,6 @@ from alce.object_errors.severity import (
     entry_weights,
     observed_quality,
     predicted_quality,
-    size_bucket_of_area,
     weighted_size_counts,
 )
 from alce.object_errors.visual_verifier import (
@@ -1010,38 +1009,10 @@ def corruption_report(context: Context, assets: dict) -> dict:
 
 def variant_raw_scores_with_context(predictions, variant_sizes, locked, device) -> dict:
     """Shared raw variant scores plus box context (class, size, coordinates) for rules,
-    severity and the verifier."""
-    from alce.object_errors.corruption_experiment import variant_raw_scores
+    severity and the verifier (inference_engine.raw_scores_with_context)."""
+    from alce.object_errors.inference_engine import raw_scores_with_context
 
-    raw = variant_raw_scores(predictions, variant_sizes, locked, device)
-    targets = load_configuration("v5/targets")["size_buckets"]
-    threshold = float(load_configuration("detector")["predict"]["prelabel_confidence_threshold"])
-    boxes = predictions[predictions["confidence"] >= threshold][
-        ["image_id", "pred_id", "class_id", "confidence", *BOX]
-    ]
-    boxes = raw["prelabel_features"][["image_id", "pred_id"]].merge(
-        boxes, on=["image_id", "pred_id"], how="left", validate="one_to_one"
-    )
-    area = (boxes["x2"] - boxes["x1"]) * (boxes["y2"] - boxes["y1"])
-    boxes["size_bucket"] = size_bucket_of_area(
-        area, float(targets["small_maximum_area"]), float(targets["medium_maximum_area"])
-    )
-    raw["prelabel_boxes"] = boxes.reset_index(drop=True)
-    candidates = raw["candidates"].merge(
-        raw["kept_boxes"][raw["kept_boxes"]["kind"] == "candidate"][["image_id", "pred_id", *BOX]],
-        on=["image_id", "pred_id"],
-        how="left",
-    )
-    candidate_area = (candidates["x2"] - candidates["x1"]) * (candidates["y2"] - candidates["y1"])
-    raw["candidates"] = raw["candidates"].assign(
-        size_bucket=size_bucket_of_area(
-            candidate_area.to_numpy(),
-            float(targets["small_maximum_area"]),
-            float(targets["medium_maximum_area"]),
-        )
-    )
-    raw["kept_boxes"] = raw["kept_boxes"].reset_index(drop=True)
-    return raw
+    return raw_scores_with_context(predictions, variant_sizes, locked, device)
 
 
 def _variant_prediction_frame(context, expectations, calibrated, locked, assets) -> pd.DataFrame:

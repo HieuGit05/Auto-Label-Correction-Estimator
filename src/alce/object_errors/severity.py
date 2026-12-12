@@ -321,6 +321,23 @@ class SeverityPriors:
             ]
         )
 
+    @classmethod
+    def from_dict(cls, values: dict) -> SeverityPriors:
+        """Inverse of `to_dict` (the locked models/v5/final/severity_priors.json)."""
+        weights = {}
+        for key, value in values["weight_by_class_size"].items():
+            class_id, size = key.split("|")
+            weights[(int(class_id), size)] = float(value)
+        return cls(
+            weight_by_class_size=weights,
+            default_weight=float(values["default_weight"]),
+            region_target_weight=float(values["region_target_weight"]),
+            same_group_share_by_class={
+                int(c): float(v) for c, v in values["same_group_share_by_class"].items()
+            },
+            default_same_group_share=float(values["default_same_group_share"]),
+        )
+
     def to_dict(self) -> dict:
         return {
             "weight_by_class_size": {
@@ -410,6 +427,41 @@ class RelabelConfusion:
         }
 
 
+def prelabel_severity_inputs(
+    prelabels: pd.DataFrame,
+    priors: SeverityPriors,
+    settings: SeveritySettings,
+    tolerance_iou: float,
+    minimum_iou: float,
+) -> dict[str, np.ndarray]:
+    """Per pre-label inputs of the GT-free severity (v5-severity-1, assigned class): object
+    weight (class x size prior, critical override), relabel factor mixed by the same-group
+    share, keep probability, localization severity and p(relabel | keep)."""
+    if "object_weight" in prelabels:  # offline oracle analysis only (never set at inference)
+        weight = prelabels["object_weight"].to_numpy(float)
+    else:
+        weight = priors.object_weight(prelabels["class_id"], prelabels["size_bucket"])
+        weight = np.where(
+            np.isin(prelabels["class_id"].to_numpy(int), list(settings.critical_class_ids)),
+            settings.critical,
+            weight,
+        )
+    share = (
+        prelabels["same_group_share"].to_numpy(float)
+        if "same_group_share" in prelabels
+        else priors.same_group_share(prelabels["class_id"])
+    )
+    return {
+        "weight": np.asarray(weight, float),
+        "relabel_factor": settings.same_group * share + settings.cross_group * (1.0 - share),
+        "keep": 1.0 - prelabels["p_delete"].to_numpy(float),
+        "localization": localization_severity(
+            prelabels["predicted_iou"], tolerance_iou, minimum_iou
+        ),
+        "relabel": prelabels["p_relabel_given_keep"].to_numpy(float),
+    }
+
+
 def predicted_quality(
     calibrated: dict,
     counts: pd.DataFrame,
@@ -450,24 +502,9 @@ def predicted_quality_parts(
           with w_c the class x size prior (critical override) of the box's size."""
     prelabels = calibrated["prelabels"]
     index = counts.index
-    if "object_weight" in prelabels:  # offline oracle analysis only (never set at inference)
-        weight = prelabels["object_weight"].to_numpy(float)
-    else:
-        weight = priors.object_weight(prelabels["class_id"], prelabels["size_bucket"])
-        weight = np.where(
-            np.isin(prelabels["class_id"].to_numpy(int), list(settings.critical_class_ids)),
-            settings.critical,
-            weight,
-        )
-    share = (
-        prelabels["same_group_share"].to_numpy(float)
-        if "same_group_share" in prelabels
-        else priors.same_group_share(prelabels["class_id"])
-    )
-    factor = settings.same_group * share + settings.cross_group * (1.0 - share)
-    keep = 1.0 - prelabels["p_delete"].to_numpy(float)
-    location = localization_severity(prelabels["predicted_iou"], tolerance_iou, minimum_iou)
-    relabel = prelabels["p_relabel_given_keep"].to_numpy(float)
+    inputs = prelabel_severity_inputs(prelabels, priors, settings, tolerance_iou, minimum_iou)
+    weight, factor, keep = inputs["weight"], inputs["relabel_factor"], inputs["keep"]
+    location, relabel = inputs["localization"], inputs["relabel"]
     kept_weight = weight
     if confusion is not None and "object_weight" not in prelabels:
         true_weight, true_weighted_factor = confusion.expected_true_class(
