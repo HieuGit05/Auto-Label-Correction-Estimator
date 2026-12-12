@@ -1,0 +1,69 @@
+# ALCE V5 P4: calibration, inspection items, error aggregation and decision policies.
+# Approved protocol (team lead, P4 brief):
+#   - heads are the ones locked in P3 (no new model): A hierarchical hand-crafted, B1 hand-crafted,
+#     B2 without DINOv3; the P2 image-level LightGBM Poisson is the alternative count source,
+#   - calibration split halves by group_id: cal-A fits the isotonic maps, cal-B selects the
+#     technical settings below (efforts of the model's targeted workflow, region configuration);
+#     estimator_val compares the declared alternatives; then everything is locked,
+#   - anchors, penalty factor and cost profiles come from configs/v5/workflow.yaml and
+#     configs/cost_profiles.yaml unchanged; final_test is never read.
+version: v5-aggregation-1
+seed: 42
+
+selected_heads:
+  object_error_head: handcrafted       # models/v5/heads/object_error_head_<name>.joblib
+  candidate_head: handcrafted          # models/v5/heads/candidate_head_<name>.joblib
+  region_head: without_dinov3          # models/v5/heads/region_head_<name>.pt
+
+calibration_halves:
+  split: calibration
+  cal_a_share: 0.5                     # groups (group_id) drawn with seed above
+  bins: 10                             # ECE bins
+
+# B2 cell map -> inspectable regions (square windows of cells, greedy peak selection).
+regions:
+  side_cells_grid: [4, 6, 8]           # 64 / 96 / 128 px at 16 px per cell; chosen on cal-B
+  maximum_regions_per_image: 20
+  minimum_expected_objects: 0.02       # a window with less expected mass is not an item
+  # a region whose peak cell centre lies inside a kept candidate box is merged into it (one item)
+  size_bucket: small                   # detection law of a region item (80% of region targets are small)
+
+# Missing-count sources compared on estimator_val (rule declared before the comparison):
+# choose the source with the lower mean J (cost-sensitive policy) when the paired group-bootstrap
+# CI of the difference excludes 0; otherwise keep B1 + B2 (consistent with the region items).
+missing_count:
+  sources: [b1_plus_b2, image_lightgbm]
+  default_source: b1_plus_b2
+
+# Efforts of the model-flagged targeted workflow, chosen on cal-B (lowest realized mean J).
+# Constant workflows keep the efforts tuned on estimator_train in P1.
+targeted_effort_grid:
+  glance: [1.0, 2.0, 3.0, 5.0, 8.0, 12.0]
+  verify: [1.0, 2.0, 4.0]
+
+policies:
+  # cost-sensitive: per image the workflow with the lowest predicted J
+  # quality-constrained: lowest predicted workload among workflows whose predicted residual
+  # errors <= q; if none qualifies, the lowest predicted residual errors.
+  # Main q = realized mean residual errors of the best constant policy on cal-B.
+  quality_levels_relative_to_main: [0.25, 0.5, 0.75, 1.0, 1.5]
+  candidate_workflows: [quick_review, targeted_model, full_review, manual]
+
+evaluation:
+  area_budgets: [0.02, 0.05, 0.1, 0.2]
+  primary_area_budget: 0.1
+  challenge_membership: experiments/v4/data/p2-v1/challenge_natural.parquet
+  v4_predictions: experiments/v4/kaggle/p5_core/core/development_predictions.parquet
+  challenge_groups: [natural_good, natural_bad, dense_good, sparse_good, dense_bad, sparse_bad,
+                     confident_but_wrong, small_object_localization, critical_missing_objects]
+
+bootstrap:
+  resamples: 2000
+  seed: 42
+
+delete_audit:
+  split: estimator_val
+  high_confidence_minimum: 0.7
+  high_confidence_boxes: 20
+  random_boxes: 20
+  crop_margin_pixels: 80

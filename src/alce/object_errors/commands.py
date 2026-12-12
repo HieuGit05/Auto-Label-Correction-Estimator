@@ -211,6 +211,28 @@ def _load_diagnostic_tables(split_name: str) -> dict[str, pd.DataFrame]:
     return read_split_tables(directory)
 
 
+# Splits whose supervision tables may be read for scoring and calibration (P4). final_test is
+# never read before the locked final evaluation (P5).
+SCORING_SPLITS = ("estimator_train", "estimator_val", "calibration")
+
+
+def require_scoring_split(split_name: str) -> None:
+    if split_name not in SCORING_SPLITS:
+        raise ValueError(
+            f"only {SCORING_SPLITS} can be scored before P5; '{split_name}' is reserved for the "
+            "locked final evaluation"
+        )
+
+
+def load_supervision_tables(split_name: str) -> dict[str, pd.DataFrame]:
+    """Supervision tables of a scoring split (calibration included: offline calibration only)."""
+    require_scoring_split(split_name)
+    directory = supervision_directory(split_name)
+    if not (directory / "build_manifest.json").is_file():
+        raise typer.BadParameter(f"{directory} is missing: run alce v5-build-error-supervision")
+    return read_split_tables(directory)
+
+
 def run_diagnostics() -> dict:
     target_values = load_configuration("v5/targets")
     workflow_values = load_configuration("v5/workflow")
@@ -471,12 +493,12 @@ def box_feature_directory(split_name: str) -> Path:
 def load_box_features(
     split_name: str, overwrite: bool = False
 ) -> tuple[pd.DataFrame, pd.DataFrame]:
-    """GT-free box features of a diagnostic split (cached as parquet)."""
+    """GT-free box features of a scoring split (cached as parquet)."""
     from alce.object_errors.box_features import split_box_features
     from alce.object_errors.candidate_preprocessing import CandidateFilterParameters
     from alce.pipeline import load_predictions
 
-    require_diagnostic_split(split_name)
+    require_scoring_split(split_name)
     directory = box_feature_directory(split_name)
     prelabel_path, candidate_path = directory / "prelabel.parquet", directory / "candidate.parquet"
     if not overwrite and prelabel_path.is_file() and candidate_path.is_file():

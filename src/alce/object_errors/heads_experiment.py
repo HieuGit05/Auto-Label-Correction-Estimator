@@ -24,6 +24,7 @@ from alce.object_errors.commands import (
     candidate_training_frame,
     git_commit,
     load_box_features,
+    load_supervision_tables,
     prelabel_training_frame,
     write_json,
 )
@@ -197,7 +198,7 @@ def region_split(store, split: str):
     predictions, targets from the supervision tables (targets only)."""
     from alce.object_errors import region_estimator as r
 
-    tables = _load_diagnostic_tables(split)
+    tables = load_supervision_tables(split)
     manifest = _read_manifest().set_index("image_id")
     images = store.split_images(split)[["image_id"]].copy()
     images["width"] = manifest.loc[images["image_id"], "width"].to_numpy()

@@ -1734,6 +1734,55 @@ def v5_heads_report() -> None:
     typer.echo(f"written to {v5_experiment_path('p3', 'ablation.json')}")
 
 
+@app.command("v5-score-heads")
+def v5_score_heads(
+    splits: Annotated[
+        list[str] | None, typer.Option(help="estimator_val / calibration (never final_test)")
+    ] = None,
+    device: Annotated[str, typer.Option(help="torch device for B2")] = "cuda",
+) -> None:
+    """P4: score splits with the heads locked in P3 (A, B1, B2) and the P2 count baseline."""
+    from alce.object_errors.head_scoring import run_score_splits
+
+    typer.echo(run_score_splits(splits or ["estimator_val", "calibration"], device))
+
+
+@app.command("v5-b2-spatial-prior")
+def v5_b2_spatial_prior() -> None:
+    """P3 check: B2 cell recall against a spatial-prior baseline (train cell frequency)."""
+    from alce.object_errors.spatial_prior import run_spatial_prior_check
+
+    report = run_spatial_prior_check()
+    typer.echo(report["results"])
+
+
+@app.command("v5-delete-audit")
+def v5_delete_audit(
+    fetch_missing: Annotated[
+        bool, typer.Option(help="download missing images with the Kaggle CLI (read-only)")
+    ] = False,
+) -> None:
+    """P4: pictures of 40 DELETE pre-labels (high confidence + random) for a visual audit."""
+    from alce.object_errors.delete_audit import run_delete_audit
+
+    sample = run_delete_audit(fetch_missing)
+    typer.echo(f"{len(sample)} pictures in experiments/v5/p4/delete_audit")
+
+
+@app.command("v5-aggregation")
+def v5_aggregation(
+    skip_tuning: Annotated[
+        bool, typer.Option(help="smoke run: first grid values instead of the cal-B selection")
+    ] = False,
+) -> None:
+    """P4: calibrate (cal-A), select settings (cal-B), lock, report on estimator_val."""
+    from alce.object_errors.aggregation_experiment import run_aggregation
+    from alce.object_errors.commands import v5_experiment_path
+
+    run_aggregation(skip_tuning)
+    typer.echo(f"written to {v5_experiment_path('p4', 'aggregation_report.json')}")
+
+
 for _registered in app.registered_commands:
     _name = _registered.name or _registered.callback.__name__.replace("_", "-")
     _registered.callback = timed(_name, _registered.callback)

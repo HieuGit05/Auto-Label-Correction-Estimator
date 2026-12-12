@@ -423,20 +423,35 @@ def evaluate_workflows(
     """Columns `<workflow>__<quantity>` (QUANTITIES) per image for the fixed workflows asked
     for and one targeted variant per flag set; plus correction_cost (all errors) and the
     error / action counts. `ground_truth_size_counts`: index image_id, columns small / medium
-    / large (GT objects per size bucket, for manual)."""
+    / large (GT objects per size bucket, for manual).
+
+    Optional entry columns: `object_weight` (expected number of error objects behind the entry,
+    default 1: an expected-value entry of the aggregation engine carries its probability) and
+    `critical_weight` (error objects of a critical class); with the latter every non-manual
+    workflow also gets `<workflow>__residual_critical_errors`."""
     summary = image_summary.set_index("image_id")
     image_index = summary.index
     prelabel_count = summary["prelabel_count"].astype(float)
     image_ids = entries["image_id"].to_numpy()
     fix_cost = entries["fix_cost"].to_numpy(float)
+    object_weight = (
+        entries["object_weight"].to_numpy(float)
+        if "object_weight" in entries
+        else np.ones(len(entries))
+    )
+    critical_weight = (
+        entries["critical_weight"].to_numpy(float) if "critical_weight" in entries else None
+    )
 
     def per_image(values) -> pd.Series:
         return pd.Series(values).groupby(image_ids).sum().reindex(image_index, fill_value=0.0)
 
     result = pd.DataFrame(index=image_index)
     result["correction_cost"] = per_image(fix_cost)
-    result["error_object_count"] = per_image(np.ones(len(entries)))
-    result["correction_action_count"] = per_image(entries["action_count"].to_numpy(float))
+    result["error_object_count"] = per_image(object_weight)
+    result["correction_action_count"] = per_image(
+        entries["action_count"].to_numpy(float) * object_weight
+    )
 
     def store(workflow, search, verification, detection) -> None:
         correction = per_image(fix_cost * detection)
@@ -447,10 +462,14 @@ def evaluate_workflows(
             search,
             verification,
             correction,
-            per_image(1.0 - detection),
+            per_image(object_weight * (1.0 - detection)),
             residual_cost,
             parameters,
         )
+        if critical_weight is not None:
+            result[f"{workflow}__residual_critical_errors"] = per_image(
+                critical_weight * (1.0 - detection)
+            )
 
     if WORKFLOW_QUICK_REVIEW in fixed_workflows:
         store(
