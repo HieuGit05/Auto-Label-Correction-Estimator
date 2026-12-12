@@ -311,7 +311,13 @@ class Statistics:
 # --- the run ------------------------------------------------------------------------------------
 
 
-def run_aggregation(skip_tuning: bool = False) -> dict:
+def run_aggregation(
+    skip_tuning: bool = False,
+    output_name: str = "p4",
+    locked_relative_path: str = "locked_protocol.json",
+) -> dict:
+    """P4 run. `output_name` (experiments/v5/<name>) and `locked_relative_path` (under
+    models/v5) let a re-run (S5 protocol lock) write next to the P4 baseline, never over it."""
     settings = aggregation_settings()
     workflow_values = load_configuration("v5/workflow")
     parameters = WorkflowParameters.from_configuration(None, workflow_values)
@@ -322,7 +328,7 @@ def run_aggregation(skip_tuning: bool = False) -> dict:
     manifest = _read_manifest()
     sizes = manifest[["image_id", "width", "height"]]
     ground_truth = _read_ground_truth()
-    output = v5_experiment_path("p4")
+    output = v5_experiment_path(output_name)
     output.mkdir(parents=True, exist_ok=True)
 
     # 1. calibration ---------------------------------------------------------------------------
@@ -471,7 +477,7 @@ def run_aggregation(skip_tuning: bool = False) -> dict:
         "workflow_parameters": asdict(parameters),
         "provenance": provenance(settings["selected_heads"]),
     }
-    locked_path = resolve_path("models") / "v5" / "locked_protocol.json"
+    locked_path = resolve_path("models") / "v5" / locked_relative_path
     locked_path.parent.mkdir(parents=True, exist_ok=True)
 
     # 4. estimator_val ---------------------------------------------------------------------------

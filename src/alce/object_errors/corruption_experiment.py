@@ -595,7 +595,17 @@ def acceptance_verdicts(natural: dict, synthetic: dict, thresholds: dict) -> dic
 # --- run ----------------------------------------------------------------------------------------
 
 
-def run_corruption_experiment(device: str = "cuda") -> dict:
+def run_corruption_experiment(
+    device: str = "cuda",
+    locked_relative_path: str = "locked_protocol.json",
+    p4_output_name: str = "p4",
+    output_name: str = "p4_1",
+    acceptance_relative_path: str = "retake_acceptance_protocol.json",
+) -> dict:
+    """P4.1 run. The path arguments let the S5 protocol lock re-run it on the re-locked P4
+    outputs, writing next to the P4.1 baseline instead of over it. The natural effort frame is
+    the P4.1 follow-up output (valid while the re-run P4 per-image table is identical, which the
+    protocol lock checks)."""
     settings = followup_settings()
     aggregation = aggregation_settings()
     corruption = settings["controlled_corruption"]
@@ -603,7 +613,7 @@ def run_corruption_experiment(device: str = "cuda") -> dict:
         raise ValueError("the development run uses estimator_val only")
     workflow_values = load_configuration("v5/workflow")
     parameters = WorkflowParameters.from_configuration(None, workflow_values)
-    locked_path = resolve_path("models") / "v5" / "locked_protocol.json"
+    locked_path = resolve_path("models") / "v5" / locked_relative_path
     locked = json.loads(locked_path.read_text(encoding="utf-8"))
     from alce.object_errors.head_scoring import load_scores
     from alce.object_errors.object_targets import ErrorSupervisionParameters
@@ -625,7 +635,7 @@ def run_corruption_experiment(device: str = "cuda") -> dict:
     scored = score_variants(predictions, variant_sizes, locked, parameters, device)
     frame = observed.join(scored)
     per_image = pd.read_parquet(
-        v5_experiment_path("p4", "per_image_estimator_val.parquet")
+        v5_experiment_path(p4_output_name, "per_image_estimator_val.parquet")
     ).set_index("image_id")
     natural_rows = variants[variants["operation"] == NATURAL]
     natural_scored = frame.loc[natural_rows["variant_id"]]
@@ -646,7 +656,8 @@ def run_corruption_experiment(device: str = "cuda") -> dict:
     ).set_index("image_id")
     natural = natural_tests(effort_frame, per_image, settings, aggregation)
     synthetic = synthetic_tests(frame, variants)
-    output = v5_experiment_path("p4_1")
+    output = v5_experiment_path(output_name)
+    output.mkdir(parents=True, exist_ok=True)
     variants.set_index("variant_id").join(frame).reset_index().to_parquet(
         output / "corruption_development_variants.parquet", index=False
     )
@@ -680,10 +691,12 @@ def run_corruption_experiment(device: str = "cuda") -> dict:
         "controlled_corruption": corruption,
         "acceptance_tests": settings["acceptance_tests"],
         "effort_score": settings["effort_score"],
-        "scoring_pipeline": "models/v5/locked_protocol.json (P4 v2)",
+        "scoring_pipeline": f"models/v5/{locked_relative_path}",
         "provenance": provenance(
             locked["selected_heads"], [v5_experiment_path("p4_1", "followup_report.json")]
         ),
     }
-    write_json(protocol, resolve_path("models") / "v5" / "retake_acceptance_protocol.json")
+    acceptance_path = resolve_path("models") / "v5" / acceptance_relative_path
+    acceptance_path.parent.mkdir(parents=True, exist_ok=True)
+    write_json(protocol, acceptance_path)
     return report

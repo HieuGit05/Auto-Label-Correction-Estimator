@@ -190,7 +190,9 @@ def variant_supervision(collected, variants: pd.DataFrame, truth_by_image: dict)
     }
 
 
-def oracle_severity_parts(context: Context, supervision: dict, priors, image_ids) -> dict:
+def oracle_severity_parts(
+    context: Context, supervision: dict, priors, image_ids, confusion=None
+) -> dict:
     """SQS parts of the inference formula fed with GT inputs (three weight sources)."""
     errors = supervision["prelabel_errors"]
     missing = supervision["missing_objects"]
@@ -240,7 +242,7 @@ def oracle_severity_parts(context: Context, supervision: dict, priors, image_ids
             missed.assign(object_weight=weights.reindex(missing_keys).to_numpy(float)),
         ),
     }
-    return {
+    result = {
         name: predicted_quality_parts(
             {"prelabels": prelabels, "candidates": candidates},
             counts,
@@ -251,23 +253,34 @@ def oracle_severity_parts(context: Context, supervision: dict, priors, image_ids
         )
         for name, (prelabels, candidates) in variants.items()
     }
+    if confusion is not None:  # GT inputs, expected true-class weighting
+        result["oracle_inputs_expected_true_class"] = predicted_quality_parts(
+            {"prelabels": base, "candidates": missed},
+            counts,
+            priors,
+            context.severity,
+            context.tolerance,
+            context.minimum,
+            confusion,
+        )
+    return result
 
 
 # --- run ----------------------------------------------------------------------------------------
 
 
-def run_limit_analyses(device: str = "cuda") -> dict:
+def prepare_corruption(context: Context) -> dict:
+    """Shared inputs of the corruption analyses: variants with observed targets, variant
+    supervision, observed severity, shared raw scores, locked head-A scores, priors."""
     from alce.object_errors.corruption_experiment import (
         build_variants,
         development_sample,
         locked_prelabel_scores,
         observed_targets,
-        variant_expectations,
     )
     from alce.object_errors.followup_analysis import followup_settings
     from alce.object_errors.object_targets import ErrorSupervisionParameters
 
-    context = Context(device)
     followup = followup_settings()
     locked = dict(context.locked)
     locked["region_grid"] = list(load_scores(VALIDATION)["region"]["probabilities"].shape[1:])
@@ -304,7 +317,37 @@ def run_limit_analyses(device: str = "cuda") -> dict:
         context.ground_truth["image_id"].isin(set(train_tables["image_summary"]["image_id"]))
     ]
     priors = SeverityPriors.fit(train_tables, train_truth, context.severity, context.buckets)
-    data = variants.set_index("variant_id").join(observed)
+    return {
+        "locked": locked,
+        "variants": variants,
+        "variant_ids": variant_ids,
+        "supervision": supervision,
+        "observed_severity": observed_severity,
+        "raw": raw,
+        "scores": scores,
+        "priors": priors,
+        "train_tables": train_tables,
+        "data": variants.set_index("variant_id").join(observed),
+    }
+
+
+def run_limit_analyses(device: str = "cuda") -> dict:
+    from alce.object_errors.corruption_experiment import variant_expectations
+
+    context = Context(device)
+    prepared = prepare_corruption(context)
+    locked, variants, variant_ids = (
+        prepared["locked"],
+        prepared["variants"],
+        prepared["variant_ids"],
+    )
+    supervision, observed_severity = prepared["supervision"], prepared["observed_severity"]
+    raw, scores, priors, data = (
+        prepared["raw"],
+        prepared["scores"],
+        prepared["priors"],
+        prepared["data"],
+    )
     oracle = oracle_severity_parts(context, supervision, priors, variant_ids)
     report = {
         "version": context.settings["version"],

@@ -3,7 +3,7 @@
 # model, anchor, lambda and the decision objective J are unchanged. Every weight is an assumption
 # and is reported with the sensitivity grid below. GT attributes (occluded, truncated) are used
 # for the offline target only, never as an inference input.
-version: v5-severity-1
+version: v5-severity-2           # adds the expected true-class weighting (P4.2 follow-up)
 
 semantic_groups:                 # same groups as the controlled-corruption generator
   vehicle: [car, truck, bus]
@@ -33,3 +33,25 @@ sensitivity:
   critical: [1.25, 1.5, 2.0]
   reduced: [0.25, 0.5, 0.75]
   same_group: [0.1, 0.25, 0.5]
+
+# Predicted SQS weighting (approved after the S3 / limit-analysis review; written BEFORE the
+# comparison was run). v5-severity-1 weighted a kept pre-label by its ASSIGNED class, while the
+# target weights the object by its TRUE class: a relabel then inflated the predicted
+# denominator. The new weighting takes the expectation over the true class given head A's
+# p(relabel | keep):
+#   weight   = (1 - p) w(assigned) + p sum_c P(c | assigned, relabel) w(c, size)
+#   severity = (1 - p) w(assigned) loc + p sum_c P(c | assigned, relabel) w(c, size) (loc + (1 - loc) f(assigned, c))
+# P(c | assigned, relabel) is fit on estimator_train only (matched pre-labels that need a relabel),
+# with a Dirichlet pseudo-count spread over the pooled true-class distribution (assigned class
+# excluded) as smoothing / fallback for rare classes. The assigned-class weighting stays as the
+# control and is reported side by side. Effort Score, J, anchor, lambda and cost profile unchanged.
+predicted_weighting:
+  method: expected_true_class          # control: assigned_class
+  relabel_confusion:
+    fit_split: estimator_train
+    smoothing_pseudo_count: 5.0
+  keep_criteria:                       # the new weighting enters the protocol only if all hold
+    natural_sqs_mae_difference_ci_upper_maximum: 0.005   # new - old, estimator_val, group bootstrap
+    relabel_severity_error_must_rise: true    # corruption, fraction 1, same- and cross-group > 0
+    same_group_rise_below_cross_group: true
+    oracle_parity_exact: true                 # one-hot true class + GT weights = observed SQS

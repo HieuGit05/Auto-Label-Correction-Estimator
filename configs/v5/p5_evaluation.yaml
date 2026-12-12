@@ -1,0 +1,81 @@
+# ALCE V5 P5 evaluation protocol (S5 protocol lock, approved scope: team-lead review after S3).
+# Declared BEFORE final_test is read. Any change after this commit needs team-lead approval and
+# is recorded as a deviation; no method, threshold or hyperparameter is tuned on final_test.
+version: v5-p5-evaluation-1
+seed: 42
+
+final_test:
+  split: final_test                    # 10,000 images (official BDD val), sealed in V5 so far
+  nature: >-
+    historical reused holdout: the same images were the held-out test set of earlier ALCE
+    versions (V3 / V4), whose aggregate results were seen during those versions. It is not a
+    fresh test set; V5 never read its labels, predictions-derived scores or images before P5.
+  reads: one locked run (scoring, then evaluation); a failed run is re-run unchanged and logged
+
+protocol_file: final/final_protocol.json    # under paths.models (models/v5/final/...)
+
+# Statistics for every comparison: paired group bootstrap over group_id, 95% CI.
+statistics:
+  bootstrap_resamples: 2000
+  bootstrap_seed: 42
+
+# Outputs: Effort Level and the decision are two separate outputs. Three decisions are shown;
+# the four internal workflows stay for cost, policy and evaluation (cost model unchanged).
+decision_outputs:
+  quick_review: quick_review
+  targeted_model: correction           # sub-mode: targeted
+  full_review: correction              # sub-mode: full review
+  manual: manual_annotation
+effort_levels:
+  ground_truth: {medium_from: 0.2, high_from: 0.6}       # fixed definition
+  predicted_cut_points: [original, cal_b_tuned]           # both reported (values in the protocol)
+
+analyses:
+  natural_errors:                      # real detector errors on final_test
+    - effort score: MAE, RMSE, bias, Spearman (predicted vs GT effort score)
+    - effort level: confusion, macro-F1, per-level recall, both predicted cut points
+    - box events: AUPRC of delete / relabel / severe resize / duplicate
+    - missed objects: area-budget recall (primary budget 0.1 of the image area)
+    - severity quality score (SQS): predicted vs observed; sensitivity grid of the weights
+  controlled_corruption:               # same generator, operations and fractions as P4.1
+    sample: 600 final_test images drawn with the P4.1 rule (seeded) from final_test
+    per_operation: level Spearman and monotone share of the effort score, change of every
+      component (E[ADD], E[DELETE], E[DUPLICATE], E[RESIZE], E[RELABEL]) against GT, effort score
+      with G fixed to the natural image (numerator only)
+  challenge_groups: [natural_good, natural_bad, dense_good, sparse_good, dense_bad, sparse_bad,
+                     confident_but_wrong, small_object_localization, critical_missing_objects]
+  baselines:
+    - best constant workflow policy (P1)
+    - V3 demo formula (S0 old_formula, profile base_v1)
+    - confidence-threshold targeted review (P1 thresholds) and the oracle targeted review
+    - V4 estimates where final_test predictions of V4 exist (otherwise reported as unavailable)
+  ablations:
+    - Duplicate Rule (A vs A + Rule)
+    - missing-count source (B1 + B2 vs image LightGBM)
+    - severity weighting (assigned class vs expected true class)
+  decision_utility:
+    - realized mean J of the cost-sensitive policy vs best constant and always Quick Review
+    - lambda sweep (configs/v5/workflow.yaml penalty_factor_grid)
+    - route shares, also as the three output decisions, overall and per challenge group
+    - severity-weighted residual risk of each policy
+  quality_constrained:
+    - quality levels relative to the main q (configs/v5/aggregation.yaml policies)
+    - equal residual-risk comparison against the best constant
+  weak_detector: >-
+    optional: the S3 design (original COCO yolo26s.pt vs the fine-tuned detector on the same
+    images) on a seeded final_test sample, only if the images are available; otherwise not run
+
+# Acceptance. Primary = the original retake targets (unchanged, not lowered). Secondary =
+# criteria added after development results were seen (labelled as such). Every development
+# status in the protocol is development evidence only; P5 measures them once on final_test.
+acceptance:
+  primary_retake_targets:
+    natural_good_bad_auroc_minimum: 0.9
+    controlled_corruption_level_spearman_minimum: 0.9     # per operation
+  secondary_added_after_development_results:
+    good_images_object_count_spearman_absolute_maximum: 0.3
+    good_images_predicted_low_share_minimum: 0.5
+    relabel_same_group_risk_rise_below_cross_group: true
+    weak_detector_effort_higher_ci_above_zero: true
+  p4_1_proposed_thresholds: configs/v5/followup.yaml acceptance_tests (declared before the
+    corruption results; reported as secondary)

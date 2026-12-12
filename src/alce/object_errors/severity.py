@@ -28,7 +28,7 @@ import numpy as np
 import pandas as pd
 
 from alce.configuration import load_configuration
-from alce.data.schema import CLASS_ID_BY_NAME
+from alce.data.schema import BDD_CLASSES, CLASS_ID_BY_NAME
 from alce.object_errors.quality_score import localization_severity
 from alce.object_errors.workflow_cost import SIZE_BUCKETS, SIZE_LARGE, SIZE_MEDIUM, SIZE_SMALL
 
@@ -333,6 +333,83 @@ class SeverityPriors:
         }
 
 
+@dataclass
+class RelabelConfusion:
+    """P(true class | assigned class, the box needs a relabel), fit on estimator_train matched
+    pre-labels (GT offline). Each row is smoothed with `smoothing` pseudo-counts spread over the
+    pooled true-class distribution with the assigned class removed (fallback for rare classes);
+    P(assigned | assigned) is 0 because a relabel changes the class."""
+
+    probabilities: np.ndarray
+    counts: np.ndarray
+    smoothing: float
+
+    @classmethod
+    def fit(cls, prelabel_errors: pd.DataFrame, smoothing: float) -> RelabelConfusion:
+        if smoothing <= 0:
+            raise ValueError("smoothing must be positive")
+        size = len(BDD_CLASSES)
+        rows = prelabel_errors[
+            prelabel_errors["is_matched"].astype(bool)
+            & prelabel_errors["needs_relabel"].astype(bool)
+        ]
+        counts = np.zeros((size, size))
+        np.add.at(
+            counts,
+            (rows["class_id"].astype(int).to_numpy(), rows["gt_class_id"].astype(int).to_numpy()),
+            1.0,
+        )
+        np.fill_diagonal(counts, 0.0)
+        pooled = counts.sum(axis=0)
+        probabilities = np.zeros((size, size))
+        for assigned in range(size):
+            prior = pooled.copy() if pooled.sum() > 0 else np.ones(size)
+            prior[assigned] = 0.0
+            if prior.sum() == 0:
+                prior = np.ones(size)
+                prior[assigned] = 0.0
+            prior = prior / prior.sum()
+            probabilities[assigned] = (counts[assigned] + smoothing * prior) / (
+                counts[assigned].sum() + smoothing
+            )
+        return cls(probabilities, counts, float(smoothing))
+
+    @classmethod
+    def from_configuration(cls, prelabel_errors: pd.DataFrame) -> RelabelConfusion:
+        values = load_configuration("v5/severity")["predicted_weighting"]["relabel_confusion"]
+        return cls.fit(prelabel_errors, float(values["smoothing_pseudo_count"]))
+
+    def expected_true_class(self, assigned_classes, size_buckets, priors, settings):
+        """Per box: E[w_true | relabel] and E[w_true f(assigned, true) | relabel]."""
+        assigned = np.asarray(assigned_classes, int)
+        sizes = np.asarray(size_buckets, dtype=object)
+        size = self.probabilities.shape[0]
+        classes = np.arange(size)
+        factor = relabel_factor(np.repeat(classes, size), np.tile(classes, size), settings).reshape(
+            size, size
+        )
+        weights = np.zeros((len(assigned), size))
+        for bucket in np.unique(sizes):
+            rows = sizes == bucket
+            by_class = priors.object_weight(classes, np.full(size, bucket))
+            by_class = np.where(
+                np.isin(classes, list(settings.critical_class_ids)), settings.critical, by_class
+            )
+            weights[rows] = by_class
+        probabilities = self.probabilities[assigned]
+        return (
+            (probabilities * weights).sum(axis=1),
+            (probabilities * weights * factor[assigned]).sum(axis=1),
+        )
+
+    def to_dict(self) -> dict:
+        return {
+            "smoothing_pseudo_count": self.smoothing,
+            "relabel_counts": self.counts.astype(int).tolist(),
+            "probabilities": np.round(self.probabilities, 6).tolist(),
+        }
+
+
 def predicted_quality(
     calibrated: dict,
     counts: pd.DataFrame,
@@ -340,11 +417,13 @@ def predicted_quality(
     settings: SeveritySettings,
     tolerance_iou: float,
     minimum_iou: float,
+    confusion: RelabelConfusion | None = None,
 ) -> pd.Series:
     """GT-free SQS per image (plug-in of expectations, like the predicted PQS). A pre-label row
-    may carry `same_group_share` (visual verifier); otherwise the class prior is used."""
+    may carry `same_group_share` (visual verifier); otherwise the class prior is used. With
+    `confusion` the expected true-class weighting is used (see predicted_quality_parts)."""
     parts = predicted_quality_parts(
-        calibrated, counts, priors, settings, tolerance_iou, minimum_iou
+        calibrated, counts, priors, settings, tolerance_iou, minimum_iou, confusion
     )
     return parts["severity_quality_score"].rename("predicted_severity_quality")
 
@@ -356,11 +435,19 @@ def predicted_quality_parts(
     settings: SeveritySettings,
     tolerance_iou: float,
     minimum_iou: float,
+    confusion: RelabelConfusion | None = None,
 ) -> pd.DataFrame:
     """Per image: weighted objects (denominator), weighted errors (numerator) and the SQS of
     `predicted_quality`, so that numerator and denominator can be checked separately. An
     `object_weight` column on pre-labels / candidates replaces the inference-time weights: it
-    exists only for the offline oracle analysis (GT weights) and is never set at inference."""
+    exists only for the offline oracle analysis (GT weights) and is never set at inference.
+
+    Weighting of a kept pre-label (p = p(relabel | keep) of head A):
+      confusion None (v5-severity-1, assigned class): weight w_a, severity w_a (1 - (1 - loc)
+          (1 - f p)) with f mixed by the same-group share;
+      confusion given (expected true class): weight (1 - p) w_a + p sum_c P(c | a) w_c and
+          severity (1 - p) w_a loc + p sum_c P(c | a) w_c (loc + (1 - loc) f(a, c)),
+          with w_c the class x size prior (critical override) of the box's size."""
     prelabels = calibrated["prelabels"]
     index = counts.index
     if "object_weight" in prelabels:  # offline oracle analysis only (never set at inference)
@@ -380,9 +467,19 @@ def predicted_quality_parts(
     factor = settings.same_group * share + settings.cross_group * (1.0 - share)
     keep = 1.0 - prelabels["p_delete"].to_numpy(float)
     location = localization_severity(prelabels["predicted_iou"], tolerance_iou, minimum_iou)
-    severity = keep * matched_severity(
-        weight, location, prelabels["p_relabel_given_keep"].to_numpy(float), factor
-    )
+    relabel = prelabels["p_relabel_given_keep"].to_numpy(float)
+    kept_weight = weight
+    if confusion is not None and "object_weight" not in prelabels:
+        true_weight, true_weighted_factor = confusion.expected_true_class(
+            prelabels["class_id"], prelabels["size_bucket"], priors, settings
+        )
+        kept_weight = (1.0 - relabel) * weight + relabel * true_weight
+        severity = keep * (
+            (1.0 - relabel) * weight * location
+            + relabel * (true_weight * location + (1.0 - location) * true_weighted_factor)
+        )
+    else:
+        severity = keep * matched_severity(weight, location, relabel, factor)
     candidates = calibrated["candidates"]
     candidate_weight = (
         candidates["object_weight"].to_numpy(float)
@@ -404,7 +501,7 @@ def predicted_quality_parts(
         per_image(candidates["p_missing"].to_numpy() * candidate_weight, candidates["image_id"])
         + priors.region_target_weight * counts["expected_add_region_share"]
     )
-    objects = per_image(keep * weight, ids) + missing + false_boxes
+    objects = per_image(keep * kept_weight, ids) + missing + false_boxes
     errors = missing + per_image(severity, ids) + false_boxes
     score = 1.0 - np.where(objects > 0, errors / objects.where(objects > 0, 1), 0.0)
     return pd.DataFrame(

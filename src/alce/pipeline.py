@@ -1873,6 +1873,33 @@ def v5_weak_detector(
     typer.echo(f"written to {v5_experiment_path('p4_2', 'weak_detector_report.json')}")
 
 
+@app.command("v5-severity-weighting")
+def v5_severity_weighting(
+    device: Annotated[str, typer.Option(help="torch device for the B2 head")] = "cuda",
+) -> None:
+    """P4.2 follow-up: expected true-class weighting of the predicted SQS against the
+    assigned-class weighting (control), on natural errors and the development corruption."""
+    from alce.object_errors.commands import v5_experiment_path
+    from alce.object_errors.severity_weighting import run_severity_weighting
+
+    run_severity_weighting(device)
+    typer.echo(f"written to {v5_experiment_path('p4_2', 'severity_weighting_report.json')}")
+
+
+@app.command("v5-protocol-lock")
+def v5_protocol_lock(
+    device: Annotated[str, typer.Option(help="torch device for the B2 head")] = "cuda",
+) -> None:
+    """P4.2 S5: re-run P4 / P4.1 with the final pipeline (Duplicate Rule), check parity with the
+    baseline and write models/v5/final/final_protocol.json. Does not read final_test."""
+    from alce.object_errors.commands import v5_experiment_path
+    from alce.object_errors.protocol_lock import run_protocol_lock
+
+    report = run_protocol_lock(device)
+    typer.echo(json.dumps(report["acceptance_development"]["status_counts"]))
+    typer.echo(f"written to {v5_experiment_path('p5_lock', 'protocol_lock_report.json')}")
+
+
 for _registered in app.registered_commands:
     _name = _registered.name or _registered.callback.__name__.replace("_", "-")
     _registered.callback = timed(_name, _registered.callback)
