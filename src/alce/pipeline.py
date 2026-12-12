@@ -1783,6 +1783,30 @@ def v5_aggregation(
     typer.echo(f"written to {v5_experiment_path('p4', 'aggregation_report.json')}")
 
 
+@app.command("v5-followup")
+def v5_followup() -> None:
+    """P4.1: effort score, oracle component replacement, bias, quality-constrained diagnosis and
+    DELETE-audit sensitivity on the locked P4 estimator_val outputs (no refit)."""
+    from alce.object_errors.commands import v5_experiment_path
+    from alce.object_errors.followup_analysis import run_followup
+
+    run_followup()
+    typer.echo(f"written to {v5_experiment_path('p4_1', 'followup_report.json')}")
+
+
+@app.command("v5-corruption-experiment")
+def v5_corruption_experiment(
+    device: Annotated[str, typer.Option(help="torch device for the B2 head")] = "cuda",
+) -> None:
+    """P4.1: controlled corruption on an estimator_val development sample, scored by the locked
+    P4 pipeline; retake acceptance tests (proposed thresholds) and their locked protocol."""
+    from alce.object_errors.commands import v5_experiment_path
+    from alce.object_errors.corruption_experiment import run_corruption_experiment
+
+    run_corruption_experiment(device)
+    typer.echo(f"written to {v5_experiment_path('p4_1', 'corruption_development_report.json')}")
+
+
 for _registered in app.registered_commands:
     _name = _registered.name or _registered.callback.__name__.replace("_", "-")
     _registered.callback = timed(_name, _registered.callback)

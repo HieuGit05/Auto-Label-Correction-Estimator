@@ -1081,7 +1081,7 @@ def fair_tuning_report(
     best = min(means_b, key=means_b.get)
     on_val = evaluate(context_val).set_index("image_id").reindex(result["predicted"].index)
     routes = policy.route_cost_sensitive(result["predicted"], WORKFLOWS)
-    v5 = policy.picked(result["realized"], routes, "decision_objective").to_numpy(float)
+    v5 = np.asarray(policy.picked(result["realized"], routes, "decision_objective"), float)
     report = {
         "search_space": search,
         "efforts_cal_b": asdict(efforts),

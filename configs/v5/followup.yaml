@@ -1,0 +1,76 @@
+# ALCE V5 P4.1: analyses on the locked P4 artifacts (no head is refit, no architecture change,
+# final_test is not read). Written before the analyses were run; GT is used offline only.
+version: v5-followup-1
+seed: 42
+
+# (5) Normalized Correction Effort Score, the operation-cost target of the original retake
+# (V4 candidate T1): min(1, correction seconds / (create seconds * max(G, 1))), levels as V4.
+effort_score:
+  medium_from: 0.2
+  high_from: 0.6
+
+# (1) Quality-constrained policy: oracle variants and the diagnosis of the routes to Manual.
+quality_constrained:
+  oracle_workflow_sets:
+    model_flags: [quick_review, targeted_model, full_review, manual]
+    oracle_flags: [quick_review, targeted_oracle, full_review, manual]
+  predicted_residual_bins: [0, 2, 4, 6, 8, 10, 15, 1000]
+
+# (3) Sensitivity to the AI-reviewed DELETE boxes (40-box sample only; never extrapolated).
+# A scenario turns the listed AI categories into GT objects (box and class of the pre-label) in a
+# copy of the GT of the affected images; the original GT is not modified.
+delete_audit_sensitivity:
+  sample: experiments/v5/p4/delete_audit/delete_audit_sample.csv
+  scenarios:
+    as_labelled: []
+    ground_truth_missing_as_objects: [ground_truth_missing]
+    plus_ambiguous_as_objects: [ground_truth_missing, ambiguous]
+
+# (4) Oracle component replacement: each named component of the image formula is replaced by
+# its GT value, the rest stays predicted. "missing_estimator" = B1 count + B2 count.
+oracle_replacement:
+  components:
+    object_error_head_a: [a]
+    candidate_head_b1: [b1]
+    region_count_b2: [b2]
+    missing_estimator: [b1, b2]
+    a_and_missing: [a, b1, b2]
+  groups: [overall, dense_good, sparse_bad, natural_good, dense_bad]
+
+# (7) Bias by the real number of missed objects and by correction action.
+bias_analysis:
+  missing_count_bins: [0, 1, 3, 6, 11, 21, 1000]     # [0], [1-2], [3-5], [6-10], [11-20], [21+]
+  action_count_bins: [0, 1, 2, 4, 8, 1000]
+
+# (6) Controlled corruption experiment (prepared and run on an estimator_val development sample;
+# the same protocol, locked, is what P5 would run on final_test). Generator ported unchanged
+# from V4 (corruption-v1): nested levels, deterministic seeds per image and operation, only
+# boxes that match an object well are damaged, every variant is matched again against GT.
+controlled_corruption:
+  generator_version: corruption-v1
+  development_split: estimator_val
+  development_images: 600               # sampled by group_id with the seed above
+  operations: [delete, add, duplicate, shift, relabel_same_group, relabel_cross_group, mixed]
+  fractions: [0.0, 0.1, 0.25, 0.5, 0.75, 1.0]
+  maximum_shift_fraction: 0.6           # of the box width (V4)
+  correct_box: {minimum_iou: 0.7}       # matched, same class, IoU >= 0.7, no resize / relabel
+  # false boxes and duplicates need a confidence: a false box takes the confidence of a random
+  # pre-label of the same image (seeded); a duplicate keeps the confidence of its source
+  semantic_groups:                      # V4 semantic class groups (relabel operations)
+    vehicle: [car, truck, bus]
+    two_wheel: [bicycle, motorcycle]
+    human: [pedestrian, rider]
+    infrastructure: [traffic light, traffic sign]
+    rail: [train]
+
+# Retake acceptance tests. Thresholds are PROPOSALS written before any corruption result was
+# seen; they need team-lead approval before P5 and are not changed after seeing results.
+# Natural (real detector errors) and synthetic (controlled corruption) are reported separately.
+acceptance_tests:
+  score: predicted_effort_score
+  good_bad_groups: {good: natural_good, bad: natural_bad}     # V4 challenge membership
+  proposed_thresholds:
+    natural_good_bad_auroc_minimum: 0.80
+    synthetic_level_spearman_minimum: 0.50       # pooled over operations, per-image rank order
+    synthetic_monotone_image_share_minimum: 0.80 # images whose score does not fall with the level
+    good_images_object_count_spearman_maximum: 0.30   # |rho| of score vs GT count on good images
