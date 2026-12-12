@@ -6,8 +6,9 @@
 |---|---|---|
 | P0 Nền tảng | ✅ Xong | `alce v5-audit` qua (`experiments/v5/audit.json`); V4 sao lưu ở `E:\alce-backups\v4-20261212` + `git stash` |
 | P1 Error Supervision + chẩn đoán | ✅ Đã duyệt (workflow v2) | Targets v5-error-supervision-2 (duplicate theo GT, có cross-class), dựng lại 4 split, 0 vi phạm. Workflow v5-workflow-2: một luật phát hiện chung cho mọi workflow, nỗ lực tune trên train, oracle gồm cả Full Review. Kết quả val (λ = 2): best constant = Quick Review J 135,8; oracle 126,0; khoảng cách 9,8. Mô hình cũ giữ làm legacy (Full Review 107,5). Xem `experiments/v5/p1/diagnostics.json` |
-| P2 Baseline + pilot DINOv3 | ✅ Xong, chờ duyệt | Baseline (fit train, báo cáo val): `experiments/v5/p2/baselines.json`. Pilot 1.500 ảnh (1.000 train / 500 val), chạy trên GPU local RTX 4050 (chưa đo trên Kaggle T4): `experiments/v5/p2/resolution_pilot*.json`. Theo luật khai báo trước: chọn 1280×720 (B2 recall vật nhỏ +0,019, CI [0,004; 0,034]; A không khác biệt). Chưa trích toàn bộ, chưa train |
-| P3–P7 | ⏸ Chờ duyệt P2 | |
+| P2 Baseline + pilot DINOv3 | ✅ Đã duyệt | Baseline: `experiments/v5/p2/baselines.json`. Pilot 1.500 ảnh: chọn 1280×720 (B2 recall vật nhỏ +0,019, CI [0,004; 0,034]). Trích toàn bộ 29.861 ảnh trên Kaggle T4 (3 shard, tree hash a2472fcd…), benchmark T4 ~6,2 ảnh/s gồm đọc ảnh, 461 KB bản đồ/ảnh |
+| P3 Head A, B1, B2 | ✅ Xong, chờ duyệt | Fit estimator_train, báo cáo estimator_val, CI bootstrap theo group (2.000). A: phân tầng handcrafted, macro AUPRC 0,271 so với flat 0,259 (Δ +0,012, CI [0,005; 0,021]); confidence 0,119. DINOv3 không giữ ở nhánh nào (A Δ +0,006 CI [−0,002; 0,012]; B1 Δ 0,000; B2 Δ −0,008 CI [−0,014; −0,001]). RQ2 (ngân sách 10% diện tích, nhóm R): B1+B2 0,851 so với B1 0,461 (Δ +0,390, CI [0,380; 0,401]); kiểm tra thêm: B2 so với baseline vị trí cố định +0,350 CI [0,335; 0,366]. E[ADD] MAE 2,688 kém LightGBM P2 2,649 (Δ +0,039, CI [0,006; 0,075]). Xem `experiments/v5/p3/ablation.json`, `b2_spatial_prior_check.json` |
+| P4–P7 | ⏸ Chờ duyệt P3 | |
 
 **Phạm vi:** 2–3 tuần (khoảng 15 ngày làm việc). Qwen3-VL chỉ là baseline tùy chọn. Làm trên nhánh mới tạo từ `dev`, chép sang những phần cần dùng lại.
 
