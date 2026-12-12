@@ -1579,6 +1579,65 @@ def serve(
     )
 
 
+# --- V5: object-centric error estimation (configs/v5, src/alce/object_errors) -------------------
+
+
+@app.command("v5-audit")
+def v5_audit() -> None:
+    """P0: split hash, leakage, detector exposure, prediction / GT integrity."""
+    from alce.object_errors.commands import run_audit, v5_experiment_path
+
+    report = run_audit()
+    for failure in report["failures"]:
+        typer.echo(f"FAILED: {failure}", err=True)
+    typer.echo(f"audit {'passed' if report['passed'] else 'FAILED'}: {v5_experiment_path()}")
+    if not report["passed"]:
+        raise typer.Exit(1)
+
+
+@app.command("v5-build-error-supervision")
+def v5_build_error_supervision(
+    splits: Annotated[str, typer.Option(help="comma-separated estimator splits")] = ",".join(
+        ESTIMATOR_SPLITS
+    ),
+    overwrite: Annotated[bool, typer.Option(help="rebuild splits already built")] = False,
+) -> None:
+    """P1: per pre-label / candidate / missed-object error tables (offline, reads GT)."""
+    from alce.object_errors.commands import run_build
+
+    outcomes = run_build(parse_splits(splits), overwrite)
+    failed = False
+    for split_name, outcome in outcomes.items():
+        typer.echo(f"{split_name}: {outcome}")
+        failed |= isinstance(outcome, dict) and outcome["identity_violations"] > 0
+    if failed:
+        stop("identity checks failed: see build_manifest.json")
+
+
+@app.command("v5-diagnose")
+def v5_diagnose() -> None:
+    """P1: distributions, candidate coverage, workflow / oracle diagnostics (train / val only)."""
+    from alce.object_errors.commands import run_diagnostics, v5_experiment_path
+
+    run_diagnostics()
+    typer.echo(f"diagnostics written to {v5_experiment_path('p1')}")
+
+
+@app.command("v5-visualize")
+def v5_visualize(
+    count: Annotated[int, typer.Option(help="images, spread over quality quintiles")] = 20,
+    seed: Annotated[int, typer.Option()] = 42,
+    fetch_missing: Annotated[
+        bool, typer.Option(help="download missing estimator_val images with the Kaggle CLI")
+    ] = False,
+) -> None:
+    """P1: draw the error supervision of estimator_val images."""
+    from alce.object_errors.commands import run_visualize
+
+    written = run_visualize(count, seed, fetch_missing)
+    typer.echo(f"{len(written)} pictures in {written[0].parent if written else '-'}")
+
+
 for _registered in app.registered_commands:
     _name = _registered.name or _registered.callback.__name__.replace("_", "-")
     _registered.callback = timed(_name, _registered.callback)

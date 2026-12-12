@@ -1,0 +1,63 @@
+# ALCE V5 workflow model: simulated seconds, NOT measured annotator time. Operation weights
+# come from configs/cost_profiles.yaml (create = add, full image scan = scan, full box check =
+# verify). Literature anchors for the order of magnitude: drawing a box ~7 s with extreme
+# clicking (Papadopoulos et al., ICCV 2017) and ~25-35 s with the classic two-corner method
+# (Su et al., 2012); verifying a box ~1.6 s (Papadopoulos et al., CVPR 2016). Every value below
+# is an assumption for the team lead to approve; detection is checked by sensitivity analysis.
+version: v5-workflow-2
+default_profile: base_v1
+
+# Decision Objective J = Annotation Workload + penalty_factor x cost of the residual errors.
+# penalty_factor > 1: an error that escapes costs more later (rework, delay). It is a value
+# judgement, reported as a Pareto curve over penalty_factor_grid, not a time.
+penalty_factor: 2.0
+penalty_factor_grid: [1.0, 1.5, 2.0, 3.0, 5.0]
+
+# Every workflow = search + verification + correction + residual (see workflow_cost.py).
+#   quick_review  glance over the image + quick_check_per_box on every box
+#   targeted      quick_review + targeted_setup + verify per flagged box / candidate
+#                 + region_check per flagged region
+#   full_review   scan (cost_profiles) over the image + verify (cost_profiles) on every box
+#   manual        scan over the image, every object drawn (create) from scratch
+review_steps:
+  base_v1: {glance: 3.0, quick_check_per_box: 0.5, region_check: 3.0, targeted_setup: 5.0}
+  fast:    {glance: 2.0, quick_check_per_box: 0.3, region_check: 2.0, targeted_setup: 3.0}
+  careful: {glance: 5.0, quick_check_per_box: 1.0, region_check: 5.0, targeted_setup: 8.0}
+
+# Detection: one law for all workflows (random search, Koopman): P(find) = 1 - exp(-effort/tau)
+#   search     effort = seconds / searched share of the image (an unboxed object)
+#   box_check  effort = seconds spent on that box (an error in an existing box)
+# tau per size bucket follows from one anchor: `seconds` of effort finds an error of that size
+# with the given probability (the v1 assumption: a 3 s glance notices 10% of small and 50% of
+# other errors; a 0.5 s quick check the same). No per-workflow detection value is set.
+#   consistent_search    the law above (base)
+#   legacy_ideal_review  P1 v1 model: flagged items, full_review and manual find everything
+#   perfect              every pass finds every error (idealized bound)
+detection_model: consistent_search
+detection_anchors:
+  search:    {seconds: 3.0, small: 0.1, medium: 0.5, large: 0.5}
+  box_check: {seconds: 0.5, small: 0.1, medium: 0.5, large: 0.5}
+
+# A flagged region for a missed object covers its box, at least this side on each axis.
+minimum_region_side_pixels: 64
+image_area_pixels: 921600        # 1280 x 720 (BDD100K)
+
+# Search effort of each workflow is a choice of that workflow: tuned on estimator_train to
+# minimise its own mean J (no workflow is forced to an expensive or cheap setting).
+effort_tuning:
+  glance_grid: [1.0, 2.0, 3.0, 5.0, 8.0, 12.0, 20.0]
+  full_scan_grid: [5.0, 10.0, 20.0, 30.0, 45.0, 60.0, 90.0, 120.0]
+  verify_grid: [1.0, 2.0, 4.0]   # full check per box: full_review boxes, targeted flagged items
+  equal_risk_levels: [0.25, 0.5, 1.0, 2.0, 4.0, 8.0]   # residual errors per image
+
+sensitivity:                     # one assumption changed at a time around the base
+  profiles: [fast, base_v1, careful]
+  detection_models: [perfect, legacy_ideal_review]
+  search_time_constant_scales: [0.5, 2.0]
+  box_check_time_constant_scales: [0.5, 2.0]
+  targeted_setup_grid: [0.0, 10.0]
+  minimum_region_side_grid: [32, 128]
+
+confidence_flag_baseline:      # no learning: thresholds tuned on estimator_train only
+  prelabel_confidence_grid: [0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9]
+  candidate_confidence_grid: [0.05, 0.1, 0.15, 0.2, 1.0]   # 1.0 = flag no candidate

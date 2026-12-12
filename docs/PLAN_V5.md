@@ -1,0 +1,289 @@
+# ALCE V5: ước lượng lỗi theo từng đối tượng cho gán nhãn có AI hỗ trợ (Object-centric Visual Error Estimation for AI-assisted Annotation)
+
+## Tiến độ (cập nhật theo từng giai đoạn)
+
+| Giai đoạn | Trạng thái | Ghi chú |
+|---|---|---|
+| P0 Nền tảng | ✅ Xong | `alce v5-audit` qua (`experiments/v5/audit.json`); V4 sao lưu ở `E:\alce-backups\v4-20261212` + `git stash` |
+| P1 Error Supervision + chẩn đoán | ✅ Đã duyệt (workflow v2) | Targets v5-error-supervision-2 (duplicate theo GT, có cross-class), dựng lại 4 split, 0 vi phạm. Workflow v5-workflow-2: một luật phát hiện chung cho mọi workflow, nỗ lực tune trên train, oracle gồm cả Full Review. Kết quả val (λ = 2): best constant = Quick Review J 135,8; oracle 126,0; khoảng cách 9,8. Mô hình cũ giữ làm legacy (Full Review 107,5). Xem `experiments/v5/p1/diagnostics.json` |
+| P2 Baseline + pilot DINOv3 | 🔄 Đang làm | Dừng sau P2 để duyệt trước khi trích toàn bộ đặc trưng hoặc train quy mô lớn |
+| P3–P7 | ⏸ Chờ duyệt P2 | |
+
+**Phạm vi:** 2–3 tuần (khoảng 15 ngày làm việc). Qwen3-VL chỉ là baseline tùy chọn. Làm trên nhánh mới tạo từ `dev`, chép sang những phần cần dùng lại.
+
+**Ba đóng góp giữ nguyên:**
+- (A) Object-level Error Estimator: ước lượng lỗi của từng pre-label.
+- (B) Region-level Missing Object Estimator: ước lượng vật bị bỏ sót theo vùng.
+- (C) Error Aggregation Engine: tổng hợp lỗi thành điểm và quyết định workflow.
+
+## 1. Bối cảnh
+
+**Kết quả cũ (đọc từ artifact):**
+- **V3:** chọn AI cho 9.991/10.000 ảnh; nhận ra 0/22 ca mà Manual thật sự rẻ hơn; tiết kiệm thêm 0% so với always-AI.
+- **V4** (`experiments/v4/p6/P6_REPORT.md`): "Retake NOT MET".
+  - MAE effort là 0,0895, so với 0,123 của median, nhưng dự đoán co về giữa.
+  - Dense-Good chỉ đúng 2/54 ảnh; nhóm natural_good bị đoán cao hơn thật +0,145.
+  - DINOv3 global không giúp; routing vẫn là always-AI.
+  - Qwen3-VL-2B + LoRA, thử trên 24 ảnh: Spearman 0,42, khoảng 7 giây/ảnh.
+
+**Hạn chế gốc:**
+- Hệ cũ dự đoán một con số cho cả ảnh, nên không biết lỗi nằm ở box nào hay vùng nào.
+- Đặc trưng DINOv3 bị gộp toàn ảnh, mất thông tin vị trí.
+- Mô hình chi phí trộn thời gian thao tác với rủi ro.
+- Không có thành phần nào xác định vị trí vật bị sót.
+
+**Số liệu kiểm chứng trong phiên này** (tập estimator_val, 3.972 ảnh, 73.244 GT, chỉ đọc):
+
+| Kiểm tra | Kết quả | Ý nghĩa cho thiết kế |
+|---|---|---|
+| GT không ghép được với pre-label (ghép không phân biệt lớp, IoU ≥ 0,2, conf ≥ 0,25) | **28,9%** | ADD là lỗi chủ đạo |
+| Recall có xét lớp ở IoU ≥ 0,5 (đếm gộp mọi box, micro) | **0,641** | Khác với R = 0,48 của Ultralytics: con số đó tính trung bình theo lớp (macro) ở điểm vận hành riêng. Các số không mâu thuẫn, nhưng mọi báo cáo phải ghi rõ protocol |
+| Tỷ lệ vật bị sót là vật nhỏ (< 32²) | **80%** (16.921/21.195) | Độ phân giải đặc trưng là yếu tố quyết định |
+| Vật sót có ứng viên conf 0,05–0,25 với IoU ≥ 0,5 | **42,6%** (cùng lớp: 40,6%); ở IoU ≥ 0,3: 59,1% | Chấm lại ứng viên bao phủ được gần một nửa số vật sót |
+| Vật sót **không có ứng viên nào** (IoU < 0,1) | **31,6%** | Cần một estimator dày đặc (dense) cho phần này. Cách hybrid có cơ sở |
+| Cặp đã ghép có IoU < 0,85, chia theo kích thước nhỏ / vừa / lớn | **91% / 57% / 17%** (IoU < 0,5: 14% / 4,5% / 1,1%) | Ngưỡng IoU cố định thiên lệch theo kích thước. Với vật nhỏ, độ lệch trung vị là 22% cạnh ngắn, tức chỉ vài pixel. **Chưa có bằng chứng để quy cho nhiễu GT** (BDD không có dữ liệu nhiều người gán cùng ảnh), nên phải xử lý bằng severity liên tục + phân tích độ nhạy |
+| Rò rỉ dữ liệu | 0 sha trùng giữa các split. 1 group trải hai split: đó là 4 ảnh `excluded` cố ý tách khỏi final_test. Detector chỉ dùng `detector_train`/`detector_val` (`src/alce/detectors/train.py`). Ngưỡng pre-label 0,25 khớp dữ liệu | Không có rò rỉ. Cần lặp lại kiểm tra trên 4 split ở P0 |
+
+## 2. Tự phản biện và các điều chỉnh
+
+| # | Góp ý | Quyết định |
+|---|---|---|
+| 1 | Bỏ cổng "mỗi route ≥ 5%" | **Đồng ý.** Phân bố route chỉ là chỉ số chẩn đoán. Cost model khóa trước khi xem phân bố. Bài kiểm tra thật là decision utility so với **best constant policy** (mục 5) |
+| 2 | IoU < 0,85 chưa chứng minh là nhiễu GT | **Đồng ý; số liệu cho thấy phụ thuộc kích thước.** Dùng ba đại lượng: (i) severity liên tục theo IoU, (ii) **độ lệch biên chuẩn hóa** = lệch cạnh lớn nhất / cạnh ngắn GT, (iii) độ lệch tuyệt đối theo pixel. Quy tắc "cần RESIZE" dùng tiêu chí kép: lệch cạnh > max(δ_px, δ_rel·cạnh ngắn). Mặc định δ_px = 4, δ_rel = 0,15 là giả định; lưới độ nhạy chạy trên ngưỡng IoU 0,5/0,7/0,85 và δ. Mọi kết quả báo cáo tách theo kích thước |
+| 3 | Tổng heatmap Gaussian ≠ số vật | **Đồng ý.** Tách *định vị* khỏi *đếm*. Heatmap tiêu điểm chỉ dùng để gợi ý vùng. Số vật sót tính bằng E[ADD] = Σ p_ứng-viên đã hiệu chỉnh + N̂_không-ứng-viên từ **count head Poisson** riêng. Hai target này rời nhau theo định nghĩa nên không đếm trùng. Density map chuẩn hóa (mỗi vật tổng bằng 1) chỉ là thử nghiệm tùy chọn |
+| 4 | Candidate coverage ở P1 | **Đã chạy sơ bộ** (bảng trên). P1 chạy lại trên estimator_train/val theo lớp, kích thước, ngày/đêm. Quy tắc chọn đặt trước: thành phần dense chỉ được giữ nếu tăng recall trên tập **không có ứng viên** với CI > 0; nếu không thì dùng candidate + count head |
+| 5 | Pilot độ phân giải đo cả hai head, nhất là vật nhỏ | **Đồng ý.** Pilot so 640×352 với 1280×720 (độ phân giải gốc, patch 16 px) trên cùng 1.500 ảnh. Metric: AUPRC lỗi định vị cho box nhỏ và recall vật sót nhỏ. Vì 80% vật sót là vật nhỏ, dự đoán là cần 1280, nhưng phải đo mới kết luận |
+| 6 | Tách các khái niệm chi phí | **Đồng ý.** Có 4 đại lượng riêng (mục 4.3). Chỉ "Annotation Workload" mang đơn vị giây mô phỏng. Hàm mục tiêu quyết định là một hàm tiện ích, không gọi là thời gian |
+| 7 | Nhất quán và rò rỉ | **Đã kiểm sơ bộ** (bảng trên). P0 chạy lại đầy đủ, ghi vào `audit.json` |
+| 8 | Làm MLP/LightGBM trước | **Đồng ý.** Set Transformer chỉ thêm khi phân tích lỗi cho thấy lỗi trùng hoặc lỗi theo ngữ cảnh còn yếu. Cho đến lúc đó, đặc trưng quan hệ giữa các box (IoU với lân cận, box cùng lớp chồng lên nhau) tính thủ công |
+| 9 | Primary metric + bootstrap theo RQ | Mục 5 |
+| 10 | Tính khả thi trên Kaggle | **Tự phản biện:** GroupKFold 5 fold cho head neural là không cần. Aggregation là tất định, và đã có split `calibration` riêng, nên không cần OOF. Dùng: train → chọn trên `estimator_val` → hiệu chỉnh trên `calibration` → test. Cache cho từng box là nhỏ (mục 6) |
+
+**Phản biện thêm của tôi:**
+- Giả định "Manual và Full Review phát hiện 100% lỗi" thiên vị cho hai workflow này. Phải ghi rõ và có tham số để chạy độ nhạy.
+- λ (đổi rủi ro thành chi phí) là một **phán đoán giá trị**, nên báo cáo đường Pareto workload–rủi ro chứ không chỉ một điểm.
+- Pre-label đã lưu đến conf 0,05 rất có giá trị, vì ứng viên vừa phục vụ head B vừa là đặc trưng ngữ cảnh cho head A.
+
+## 3. Những gì giữ lại (đã xác minh trên local + Kaggle CLI)
+
+- **Dữ liệu:**
+  - BDD100K có trên Kaggle (`solesensei/solesensei_bdd100k`) và ở local.
+  - Manifest + chia tập (sha `79ac74fd…`, 6 split + 4 ảnh excluded).
+  - `ground_truth.parquet` (1.472.397 box).
+- **Detector:**
+  - `best.pt` của YOLO26s chỉ có trong output kernel `ngtrungh2005/detector-finetune`. **Phải tải về ở P0.** Dataset `alce-weights` chỉ chứa `yolo26s.pt` gốc.
+  - Không train lại, không chạy lại YOLO: pre-label đến conf 0,05 đã có cho 4 split (318.778 / 106.225 / 105.740 / 268.100 box).
+- **DINOv3 ViT-S/16:** dataset private `alce-v4-dinov3-weights`; loader và tiền xử lý ở `src/alce/features/dinov3.py`.
+- **Code dùng lại:**
+  - `src/alce/matching/{hungarian,iou,taxonomy}.py` (`assign_with_dummies` hỗ trợ cả `require_same_class`).
+  - `estimators/probability_calibration.py` (isotonic), `estimators/uncertainty.py` (CQR).
+  - `evaluation/{bootstrap,risk_coverage,metrics}.py`.
+  - `annotation/cvat_adapter.py`, `service/`, `frontend/`, mẫu runner `kaggle/remote_v4.py`.
+- **Chép từ V4 (untracked):** `targets_v4/corruption.py`, `data_v4/challenge.py`, challenge membership `experiments/v4/p6/challenge_membership.parquet`. Kết quả V4 P6 giữ làm mốc so sánh.
+- **Bỏ:**
+  - LightGBM cấp ảnh làm mô hình chính (chỉ giữ làm baseline đếm).
+  - Pipeline LoRA Qwen.
+  - Cache DINOv3 global/dense của V3.
+  - `alce-feat-v1-shard1` (thuộc plan v1, khác split).
+
+## 4. Kiến trúc cuối cùng
+
+```
+Ảnh + pre-label (conf ≥ 0,25) + ứng viên (0,05 ≤ conf < 0,25)
+                 │
+     DINOv3 ViT-S/16 đóng băng → bản đồ patch (độ phân giải chốt ở pilot P2)
+                 │
+   ┌─────────────┴──────────────────────────────┐
+(A) Object Error Estimator             (B) Missing Object Estimator (hybrid)
+ đặc trưng / box: conf, lớp, hình học,   B1 Candidate rescorer: mỗi ứng viên không
+ quan hệ lân cận (IoU, trùng cùng lớp),     trùng pre-label → p(là vật sót thật), cùng
+ RoIAlign DINOv3 (box + vành ngữ cảnh,      kiểu đặc trưng với A
+ PCA fit trên train)                     B2 Uncovered-region estimator: bản đồ patch +
+ mô hình: LightGBM → MLP                    mask pre-label/ứng viên → (i) heatmap tiêu
+ đầu ra: p_delete, p_duplicate,             điểm để gợi ý vùng, (ii) count head Poisson
+ p_relabel + phân phối lớp, IoU dự đoán     cho N_sót nhóm R (bắt buộc cả hai)
+ → p_resize, severity
+   └─────────────┬──────────────────────────────┘
+                 ▼  hiệu chỉnh isotonic (nửa A của calibration)
+(C) Error Aggregation Engine (tất định)
+   E[lỗi theo loại] → PQS → Correction Cost → Workload / Residual Risk của từng workflow
+   → Decision Objective → Quick Review / Targeted Correction / Manual + danh sách mục cần xem
+                 ▼
+CVAT task (box bị gắn cờ, tag vùng gợi ý) · API · giao diện
+```
+
+### 4.1 Nhãn huấn luyện (chỉ offline, khớp với GT trên `estimator_train`)
+
+- **Ghép operation:** dùng `assign_with_dummies` với cấu hình hiện có (IoU tối thiểu 0,2, phạt lớp 0,1). F1/recall dùng protocol riêng: có xét lớp, IoU ≥ 0,5.
+- **Box không ghép được → DELETE.** Thêm cờ DUPLICATE nếu box đó có IoU ≥ 0,5 với một box cùng lớp đã ghép được.
+- **Box ghép được:** IoU, độ lệch biên chuẩn hóa, độ lệch pixel, đúng/sai lớp. Nhãn RESIZE dùng tiêu chí kép ở mục 2 #2.
+- **Ứng viên:** nhãn dương nếu ghép được (IoU ≥ 0,5) với một GT bị sót. Mỗi GT chỉ gán cho một ứng viên (Hungarian), không đếm trùng.
+- **GT bị sót không có ứng viên:** dùng cho target đếm của B2 và tâm heatmap.
+
+### 4.1b Chia target vật bị sót giữa B1 và B2 (phủ hết, không trùng)
+
+**Tiền xử lý ứng viên** (giống nhau khi train và khi inference):
+- Bỏ các ứng viên có IoU ≥ 0,5 với một pre-label: đây là box trùng của detector, không phải gợi ý vật bị sót.
+- NMS không phân lớp ở IoU 0,6 giữa các ứng viên còn lại. Số box bị NMS loại được giữ làm đặc trưng.
+
+**Chia target:** mỗi GT bị sót (không ghép được với pre-label) thuộc **đúng một** trong hai nhóm.
+- **Nhóm C → target dương của B1:** GT ghép Hungarian một-một với một ứng viên, IoU ≥ τ_c (mặc định 0,5). Mỗi GT có tối đa một ứng viên dương.
+- **Nhóm R → target của B2:** mọi GT bị sót còn lại, *gồm cả nhóm trung gian* (ứng viên tốt nhất có 0,1 ≤ IoU < τ_c) và nhóm không có ứng viên.
+  - B2 nhận *tất cả* ứng viên làm kênh đầu vào, nhưng chỉ học nhóm R.
+  - Trong báo cáo, nhóm R tách thành "trung gian" và "không ứng viên".
+  - Độ nhạy chạy với τ_c ∈ {0,3; 0,5}.
+
+**Đếm khi inference:** E[ADD] = Σ p_B1 + N̂_B2.
+- Hai target rời nhau theo cấu trúc, nên trong kỳ vọng không có đếm trùng.
+- N̂_B2 lấy từ count head (Poisson), không lấy tổng heatmap.
+
+**Gộp vùng khi inference:**
+- Peak của B2 nằm trong một ứng viên B1 đã gắn cờ thì gộp thành **một** mục kiểm tra, tính chi phí xem một lần.
+- Các peak B2 cách nhau dưới r thì NMS lại.
+- Khối lượng đếm của B2 *không* rơi vào vùng nào bị gắn cờ được coi là chỉ phát hiện được với xác suất d_glance.
+
+**Golden test:**
+- Một GT có ứng viên IoU 0,6 → chỉ thuộc C.
+- IoU 0,3 → chỉ thuộc R.
+- Hai ứng viên chồng lên cùng một GT → sau NMS còn một.
+- Peak B2 nằm trong box B1 → một mục kiểm tra.
+- Tổng |C| + |R| = số GT bị sót.
+
+### 4.1c Xác suất lỗi nhất quán cho mỗi pre-label
+
+Cấu trúc phân cấp, các nhánh loại trừ nhau. Mọi nhánh đều được hiệu chỉnh (isotonic) trên đúng tập con điều kiện của nó.
+
+- **p_del = P(box cần xóa)**, train trên mọi pre-label.
+  - p_dup = P(trùng | xóa) chỉ để giải thích. **Chi phí DUPLICATE gộp vào DELETE, không tính thêm.**
+- **p_rs|k = P(cần RESIZE | giữ box)** và **p_rl|k = P(cần RELABEL | giữ box)**: chỉ train và hiệu chỉnh trên các box đã ghép được với GT.
+- **Chi phí kỳ vọng của một box:**
+  p_del·c_del + (1−p_del)·[p_rs|k·c_rs + p_rl|k·c_rl]
+  Box gần chắc chắn bị xóa thì gần như không mang chi phí RESIZE/RELABEL.
+- **Số GT ước tính:** Ĝ = P − Σp_del + E[ADD].
+- **Golden test:**
+  - p_del = 1 → chi phí RESIZE/RELABEL = 0.
+  - Box trùng chỉ tính một lần DELETE.
+  - E[số lỗi] luôn nằm trong [0, P + E[ADD]].
+
+### 4.2 PQS
+PQS = 1 − E_norm, với E_norm theo công thức T2 của V4 (lỗi có trọng số chia cho tổng GT có trọng số + FP), tính từ giá trị kỳ vọng. Dùng lại golden test của V4 cho phiên bản tính từ GT.
+
+### 4.3 Bốn đại lượng tách biệt
+
+| Đại lượng | Định nghĩa | Đơn vị |
+|---|---|---|
+| **Correction Cost (CC)** | Tổng thời gian thao tác để sửa *tất cả* lỗi: Σ đơn giá(ADD/DELETE/RESIZE/RELABEL) | giây mô phỏng |
+| **Annotation Workload (AW_w)** | Thời gian người gán nhãn thực sự bỏ ra trong workflow w: xem + kiểm + sửa những lỗi *phát hiện được* | giây mô phỏng |
+| **Residual Error Risk (RER_w)** | Lỗi còn lại sau workflow w: số lỗi có trọng số; báo cáo riêng số critical miss | số lỗi |
+| **Decision Objective (J_w)** | J_w = AW_w + λ · CC(lỗi còn sót của w). λ là trọng số rework/rủi ro. **Không phải thời gian** | đơn vị tiện ích |
+
+### 4.4 Giả định workflow (tham số trong `configs/v5/workflow.yaml`, có lưới độ nhạy)
+
+- **Quick Review:** t_glance + t_quick·P. Lỗi không gắn cờ được phát hiện với xác suất d_glance, theo kích thước: mặc định 0,5 cho vật vừa/lớn và 0,1 cho vật nhỏ; độ nhạy 0 / mặc định / gấp đôi.
+- **Targeted Correction:** Quick Review + kiểm từng mục bị gắn cờ (box hoặc vùng) với t_verify (vùng: t_region), phát hiện với xác suất d_inspect (mặc định 1, độ nhạy 0,9). Lỗi không gắn cờ chỉ được phát hiện với xác suất d_glance.
+- **Suy ra quy tắc gắn cờ từ J.** Xét một mục có xác suất lỗi p và chi phí sửa c. Lỗi được phát hiện thì tốn c; lỗi lọt qua bị tính λ·c vào J.
+  - Không gắn cờ: E[J] = p·[d_g·c + (1−d_g)·λ·c].
+  - Gắn cờ: E[J] = t_v + p·[d_i·c + (1−d_i)·λ·c].
+  - Do đó **gắn cờ ⇔ t_v < p·c·(λ−1)·(d_i − d_g)**. Điều kiện cần là λ > 1 và d_i > d_g. Với box, c là chi phí kỳ vọng theo mục 4.1c, khi đó p·c được thay bằng chi phí lỗi kỳ vọng.
+  - Với vùng B2: thay p·c bằng n̂_vùng·t_create và t_v bằng t_region.
+  - Vì J là tuyến tính nên tổng J của ảnh bằng tổng J của từng mục cộng phần cố định.
+- **Quick Review là Targeted với tập cờ rỗng.** Để hai route không trùng nhau trong mô hình, Targeted cộng thêm phí mở task t_setup (độ nhạy 0 / 5 / 10 giây). Route QR khi tổng lợi ích của các cờ không vượt t_setup.
+- **Golden test tính tay:** các trường hợp biên p = 0, p = 1, d_i = d_g (không bao giờ gắn cờ), λ = 1 (không bao giờ gắn cờ), mục vùng có n̂ > 1; J của ảnh bằng tổng J của từng mục; chọn QR / Targeted / Manual trong 3 ảnh mẫu đã biết đáp án.
+- **Manual:** t_scan + t_create·Ĝ; giả định phát hiện đủ (RER = 0, ghi rõ là cận dưới). Độ nhạy: annotator vẫn sót d_manual_miss vật nhỏ.
+- **Full Review** (baseline của V3): xem mọi box + quét kỹ, d = 1. Giả định này thiên vị cho Full Review.
+- **Giả định mô phỏng của base profile (đã duyệt tạm, CHƯA được xác nhận bằng dữ liệu người thật):** anchor phát hiện 10% lỗi vật nhỏ / 50% lỗi vật vừa-lớn (liếc 3 s, quick check 0,5 s), λ = 2, đơn giá profile base_v1, dung sai RESIZE 4 px / 15%. Mọi báo cáo phải ghi rõ đây là giả định; độ nhạy (anchor, λ, profile, setup, vùng) luôn đi kèm. Không chỉnh tham số để ép V5 thắng hay để ép route xuất hiện.
+- **Cập nhật sau review P1 (workflow v2, đã thay giả định d = 1 ở trên):** mọi workflow = search + verification + correction + residual. Một luật phát hiện chung: P(tìm thấy) = 1 − exp(−nỗ lực/τ_kích thước), nỗ lực tìm = giây / tỷ lệ diện tích được tìm, nỗ lực kiểm box = giây. τ suy ra từ anchor (liếc 3 s, quick check 0,5 s → 10% nhỏ, 50% vừa/lớn). Nỗ lực (glance, full scan, verify) của từng workflow tune trên estimator_train để tối thiểu J của chính nó. Oracle xét cả 4 workflow. Mô hình cũ giữ là `legacy_ideal_review` (cận lý tưởng), `perfect` là cận suy biến; cả hai chỉ dùng để so sánh / độ nhạy.
+- **Đơn giá:** fast/base/careful trong `configs/cost_profiles.yaml`, ghi nguồn tài liệu: extreme clicking ~7 giây/box, cách truyền thống 25–35 giây, xác minh ~1,6 giây.
+- **Chấm điểm:** chi phí và rủi ro *thực hiện được* luôn tính lại bằng GT, với cờ do mô hình sinh. Oracle dùng cờ hoàn hảo.
+
+## 5. Research questions, metric chính, so sánh
+
+Mọi CI là bootstrap ghép cặp theo `group_id`: 2.000 lần lặp, seed 42, CI 95%. Metric chính khai báo trước; metric phụ là khám phá. Mỗi RQ có một so sánh chính, nên không cần hiệu chỉnh đa so sánh cho phần chính.
+
+| RQ | Metric chính | So sánh chính (Δ ghép cặp) | Metric phụ |
+|---|---|---|---|
+| RQ1 Object estimator | AUPRC macro trên các loại lỗi {DELETE, RELABEL, RESIZE nghiêm trọng (IoU < 0,5), DUPLICATE} | A tốt nhất − LightGBM thủ công (kiểu MetaDetect, không DINO) | AUROC, ECE, Spearman của IoU dự đoán, tách theo lớp và kích thước; so với chỉ dùng confidence |
+| RQ2 Missing estimator | **Recall vật sót ở ngân sách diện tích kiểm tra 10% ảnh.** Các mục (box B1 + vùng B2) xếp theo điểm/diện tích, cộng dồn đến khi tổng diện tích hợp đạt 10%. "Trúng" = tâm GT nằm trong vùng đã kiểm | B1 + B2 − B1 riêng (đo trên nhóm R); B1 − xếp hạng ứng viên theo conf thô | Đường recall theo diện tích 2/5/10/20% và AUC của nó; recall@k mục (k = 3, 5); precision vùng; MAE E[ADD] so với LightGBM đếm V4 và so với tổng heatmap; tách theo nhóm C / trung gian / không ứng viên và theo kích thước |
+| RQ3 DINOv3 | Δ AUPRC (RQ1) và Δ recall@5 (RQ2) | Có − không có DINO, cùng ngân sách | Độ trễ, độ phân giải 640 so với 1280 |
+| RQ4 Aggregation + quyết định | J trung bình mỗi ảnh (profile base, λ = 2) | V5 − **best constant policy** (chọn trên estimator_val trong {luôn QR, luôn Targeted với cờ theo conf, luôn Manual, luôn Full Review}) | AW và RER tách riêng; Pareto theo λ; tỷ lệ bắt lỗi theo ngân sách kiểm; khoảng cách tới oracle; regret; PQS MAE/Spearman; phân bố route (chỉ để chẩn đoán); dense-good/sparse-bad so với V4 |
+| RQ4b Quality-constrained policy | AW trung bình mỗi ảnh tại các giới hạn residual R đã khai báo trước | V5 quality-constrained − **best constant đạt cùng giới hạn** (workflow + mức nỗ lực rẻ nhất có residual trung bình ≤ R, chọn trên estimator_val) | Residual thực hiện được và tỷ lệ ảnh vượt giới hạn; **critical missing errors** (pedestrian/rider bị sót còn lại) báo cáo riêng; so với cost-sensitive policy (RQ4) |
+
+## 6. Khả thi trên Kaggle
+
+*Ước tính, đo lại ở pilot; kiểm tra quota hiện tại ở P0.*
+
+- **Backbone:** ViT-S/16 đóng băng, fp16. Ở 1280×720 có 3.600 token/ảnh; khoảng 30k ảnh downstream, ước tính chạy dưới 1 giờ trên T4.
+- **Cache theo box:** khoảng 27 box/ảnh (pre-label + ứng viên) × (384 + 384) × fp16 ≈ 40 KB/ảnh, tổng khoảng 1,2 GB. Head A và B1 train được trên CPU local.
+- **Cache cho B2:** bản đồ PCA-64 (PCA fit trên train) ở 1280 ≈ 460 KB/ảnh, khoảng 14 GB, chia dataset theo split. Phương án dự phòng: chạy backbone trực tiếp trong lúc train nếu throughput đủ.
+- **Phân chia dữ liệu:** train `estimator_train`, chọn trên `estimator_val`. `calibration` chia đôi theo group: nửa A cho isotonic, nửa B cho CQR/đánh giá hiệu chỉnh. `final_test` chạy một lần (đã dùng ở V3/V4: gọi là reused holdout).
+- **Lịch chạy:** ghi theo phần, `--resume-from`, `--time-limit-hours`.
+
+**Bắt buộc (M):**
+- M1: target + workflow + chẩn đoán oracle + candidate coverage.
+- M2: pilot độ phân giải.
+- M3: head A (conf → LightGBM → +DINO).
+- M4: head B1 + **B2 đầy đủ**: heatmap định vị vùng + count head. Bắt buộc, vì đóng góp (B) phải xác định được vùng chứ không chỉ đếm.
+- M5: aggregation so với best constant.
+- M6: final test + so sánh challenge V4.
+- M7: độ nhạy (profile, λ, δ / τ, d_glance).
+
+**Tùy chọn (O), chỉ khi kịp:**
+- MLP trên RoI (nếu LightGBM + PCA chưa đủ).
+- Set Transformer.
+- Density map chuẩn hóa.
+- ViT-B/16.
+- Thí nghiệm sinh lỗi có kiểm soát.
+- Qwen3-VL zero-shot verifier khoảng 300 crop.
+- Khoảng CQR.
+
+## 7. Các giai đoạn và tiêu chí chấp nhận
+
+| Giai đoạn (ngày) | Việc | Đầu ra | Tiêu chí chấp nhận |
+|---|---|---|---|
+| **P0 Nền tảng** (1) | Sao lưu V4 (zip untracked + `git diff` ra ngoài repo); nhánh `v5` từ `dev`; chép module V4 cần dùng; tải `best.pt` và kiểm sha `44a4b2e0…`; kiểm hash split/prediction/GT; kiểm rò rỉ trên 4 split; kiểm quota Kaggle | `experiments/v5/audit.json` | Hash khớp; 0 trùng sha/group giữa các split (trừ excluded); `pytest -m "not slow"` qua |
+| **P1 Error Supervision Dataset + workflow + chẩn đoán** (2–3) | `object_targets` sinh **Error Supervision Dataset** cho 4 split downstream, gồm 3 bảng: (i) mỗi pre-label (p_del / p_dup / resize / relabel, IoU, độ lệch biên, độ lệch pixel); (ii) mỗi ứng viên sau tiền xử lý (nhãn B1); (iii) mỗi GT bị sót (nhóm C / trung gian / không ứng viên, kích thước, lớp, tâm). Kèm `workflow_cost`, quy tắc gắn cờ, PQS, golden test (mục 4.1b, 4.1c, 4.4). Chẩn đoán: candidate coverage; IoU / độ lệch biên theo lớp × kích thước × ngày/đêm; oracle (AW, RER, J theo route và λ; best constant) — chỉ báo cáo | `data/derived/v5/error_supervision/<split>/*.parquet`, `configs/v5/{targets,workflow}.yaml` (bản nháp, khóa sau khi duyệt), `experiments/v5/p1/diagnostics.json` + bảng tóm tắt | Golden test + kiểm tra đẳng thức (G = P − D + A, M = P − D, \|C\| + \|R\| = số GT bị sót) qua 100%; ruff + pytest qua. **DỪNG: trưởng nhóm duyệt dataset, coverage, workflow cost, oracle trước P2** |
+| **P2 Đặc trưng + pilot + baseline** (3–5) | Pilot trên Kaggle trước: DINOv3 ở 640 và 1280 trên 1.500 ảnh, **đo throughput (ảnh/giây), VRAM đỉnh, dung lượng cache/ảnh** cùng metric A/B cho vật nhỏ. Sau đó mới chốt độ phân giải, cách cache, ngân sách train và trích toàn bộ. Baseline: conf, LightGBM thủ công, ứng viên theo conf, LightGBM đếm V4 | `p2/resolution_pilot.json` (gồm throughput / VRAM / storage), cache, `p2/baselines.json` | Ngân sách train chỉ xác nhận sau khi có số đo thật; test feature parity; test chặn truy cập GT; quyết định độ phân giải theo metric đã khai báo |
+| **P3 Head A và B** (5–8) | LightGBM ± DINO RoI cho A và B1; **B2 đầy đủ: heatmap tiêu điểm + count head Poisson**; (O) MLP | `models/v5/heads/`, `p3/ablation.json` | Báo cáo RQ1–RQ3 trên `estimator_val` với CI. DINO chỉ được giữ nếu Δ chính có CI > 0. B2 luôn có mặt trong hệ (đóng góp bắt buộc); hiệu quả tăng thêm so với B1 được báo cáo trung thực dù âm hay dương |
+| **P4 Hiệu chỉnh + Aggregation** (9–10) | Isotonic (cal-A); ECE trên cal-B; tính E[lỗi], PQS, CC, AW, RER, J; route; chọn best constant trên `estimator_val`. Hai policy song song: (i) **cost-sensitive** (min J, giữ nguyên làm đối chứng); (ii) **quality-constrained**: mỗi ảnh chọn workflow có AW dự đoán thấp nhất trong số các workflow có residual risk dự đoán ≤ R (không có workflow nào đạt → workflow có residual dự đoán thấp nhất). Lưới R khai báo trước (ví dụ 1 / 2 / 4 / 8 lỗi mỗi ảnh); critical missing errors báo cáo riêng | `models/v5/locked_protocol.json` | RQ4 và RQ4b trên `estimator_val`: ΔJ và ΔAW tại từng R so với best constant kèm CI, bất kể dấu; tỷ lệ vi phạm giới hạn; khóa mọi thứ trước test |
+| **P5 Đánh giá cuối** (11–12) | `final_test` một lần; challenge V4 (dense_good, sparse_bad…); độ nhạy M7; (O) Qwen3-VL, sinh lỗi có kiểm soát | `experiments/v5/final/report.json` | Mọi số đọc từ artifact; không chỉnh gì sau khi xem test |
+| **P6 Demo** (13–14) | API `/predict`: box gắn cờ, vùng nghi sót, PQS, CC, AW/RER từng workflow, route + lý do; overlay trên giao diện; CVAT task Targeted kèm tag vùng; mọi route cần QA | API, giao diện, log CVAT | Smoke end-to-end 20 ảnh fixture; CVAT thật hoặc mock (ghi rõ là mock) |
+| **P7 Báo cáo** (15) | Báo cáo RQ1–RQ4 (kể cả kết quả âm), cập nhật CLAUDE.md / ROADMAP, kịch bản demo | Báo cáo V5 | Không có tuyên bố nào thiếu bằng chứng |
+
+## 8. Tổ chức code (theo CLAUDE.md: tên đầy đủ, tiếng Anh, đường dẫn qua `resolve_path`)
+
+- **Config:** `configs/v5/{targets,features,heads,workflow}.yaml`.
+- **`src/alce/object_errors/`:**
+  - `object_targets.py`, `candidate_coverage.py`, `workflow_cost.py`, `quality_score.py`;
+  - `patch_features.py` (dùng loader của `features/dinov3.py`), `box_features.py`;
+  - `object_error_estimator.py`, `candidate_rescorer.py`, `uncovered_count_estimator.py`;
+  - `aggregation_engine.py`, `decision.py`, `evaluation.py`.
+- **Lệnh CLI:** `alce v5-audit`, `v5-build-object-targets`, `v5-diagnose`, `v5-extract-patch-features --shard i/N`, `v5-train-heads`, `v5-calibrate`, `v5-evaluate`, `v5-serve`. Tất cả ghi `compute_log.jsonl` và chạy tiếp được khi bị ngắt.
+- **Test:** `tests/v5/` gồm golden target, công thức workflow (tính tay), cấm truy cập GT, feature parity, head chạy trên tensor giả. Test cần torch đánh dấu `slow`.
+
+## 9. Kiểm chứng tổng thể
+1. Sau mỗi giai đoạn: `ruff format . ; ruff check . ; pytest -m "not slow"`.
+2. P1: `experiments/v5/p1/diagnostics.json` (coverage, IoU theo kích thước, oracle).
+3. P3–P4: bảng RQ1–RQ4 với Δ và CI ghép cặp.
+4. P5: `final/report.json` + so sánh challenge với V4.
+5. P6: `alce v5-serve` + frontend trên 1 ảnh BDD và 1 ảnh tải lên; CVAT round-trip (thật hoặc mock).
+
+## 9b. Phạm vi thực hiện ngay sau khi duyệt
+Chỉ làm P0 và P1, rồi **dừng lại** để trưởng nhóm kiểm tra Error Supervision Dataset, candidate coverage, workflow cost và oracle diagnostics. P0–P1 chạy hoàn toàn trên local CPU, dùng prediction và GT đã có, không cần Kaggle.
+
+Trình tự P0:
+1. Sao lưu V4 ra ngoài repo: zip các file untracked và `git diff`.
+2. `git stash push -u` để giữ thay đổi V4.
+3. `git switch -c v5 dev`.
+4. Chép các module V4 cần dùng sang.
+
+### Yêu cầu bổ sung cho P0–P1 (đã chốt)
+- **Phân biệt số object bị lỗi với số thao tác sửa.** Một box có thể vừa RESIZE vừa RELABEL: tính 1 object lỗi nhưng 2 thao tác. Bảng phân phối báo cáo cả hai.
+- **Candidate coverage báo cáo trước và sau tiền xử lý.** Trước: mọi ứng viên 0,05–0,25. Sau: đã bỏ ứng viên trùng pre-label và đã chạy NMS. Báo cáo số vật sót bị mất do lọc.
+- **Chẩn đoán dùng để chọn phương pháp chỉ chạy trên `estimator_train` / `estimator_val`.** `calibration` / `final_test` chỉ được sinh bảng supervision (để dùng về sau), không tính thống kê để chỉnh phương pháp, và không in ra thống kê của final_test.
+- **Trực quan hóa:** khoảng 20 ảnh từ `estimator_val`, vẽ pre-label tô màu theo loại lỗi, GT bị sót theo nhóm C / trung gian / không ứng viên, và ứng viên trước/sau lọc. Lưu vào `experiments/v5/p1/pictures/`.
+- **Bảo toàn toàn bộ artifact V3/V4** (`data/`, `models/`, `experiments/v3*`, `experiments/v4`): chỉ đọc. Ghi mới vào `data/derived/v5`, `experiments/v5`. Không train lại YOLO26s. Không trích đặc trưng quy mô lớn, không train model.
+
+## 10. Việc người dùng cần làm
+- Chạy, hoặc cho phép đẩy, notebook Kaggle bằng tài khoản của mình; kiểm tra quota GPU tuần.
+- Cuối P1: duyệt giả định workflow (d_glance, λ, δ_px / δ_rel, đơn giá) cùng mentor.
+- Dựng CVAT nếu muốn round-trip thật.

@@ -1,0 +1,41 @@
+# ALCE V5 error supervision (object-centric). Offline only: built from GT, never read at
+# inference. Thresholds are research assumptions; P1 diagnostics report their effect and the
+# team lead approves them before P2. Changing any value = rebuild the error supervision dataset.
+version: v5-error-supervision-2
+
+operation_matching:            # same assignment as V3/V4 (configs/matching.yaml)
+  minimum_iou: 0.2
+  class_mismatch_penalty: 0.1
+  unmatched_cost: 0.5
+
+quality_matching:              # detection recall / F1 protocol: same class, IoU >= 0.5
+  minimum_iou: 0.5
+
+size_buckets:                  # COCO area boundaries in original-image pixels
+  small_maximum_area: 1024     # < 32 x 32
+  medium_maximum_area: 9216    # < 96 x 96
+
+localization:
+  # RESIZE is needed when the worst box edge is off by more than
+  # max(pixel_tolerance, relative_tolerance x GT short side): size-aware, not a fixed IoU.
+  pixel_tolerance: 4.0
+  relative_tolerance: 0.15
+  severe_iou: 0.5              # matched below this = severe localization error
+  # fixed-IoU RESIZE rules stored for comparison and sensitivity
+  iou_thresholds: [0.5, 0.7, 0.85]
+  # continuous localization severity (V4 T2): clip((tolerance - IoU) / (tolerance - minimum))
+  severity_tolerance_iou: 0.7
+  severity_minimum_iou: 0.2
+
+duplicate_iou: 0.5             # unmatched pre-label whose best GT (IoU >= this) is matched to another pre-label (same or cross class)
+
+candidates:                    # 0.05 <= confidence < pre-label threshold (0.25)
+  overlaps_prelabel_iou: 0.5   # dropped: the detector already boxed this object
+  nms_iou: 0.6                 # class-agnostic greedy NMS among the remaining candidates
+  assignment_iou: 0.5          # tau_c: candidate counts as a hit for a missing GT
+  intermediate_minimum_iou: 0.1
+
+quality_score:                 # PQS = 1 - E, E = V4 T2 with uniform weights
+  false_positive_weight: 0.5
+
+critical_classes: [pedestrian, rider]

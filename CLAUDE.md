@@ -1,95 +1,68 @@
-# CLAUDE.md — ALCE (Auto-Label Correction Estimator)
+CLAUDE.md — ALCE
+Project Context
+ALCE (Auto-Label Correction Estimator) is a computer vision research project for AI-assisted annotation using BDD100K and CVAT.
+- Read docs/PLAN_V5.md for the current research design and approved architecture (V5, object-centric).
+- The progress table at the top of docs/PLAN_V5.md gives the current phase and implementation status.
+- Use the repository, configuration files and verified artifacts as evidence of implementation state. Report inconsistencies instead of guessing.
+- Historical plans and implementations are references, not current requirements.
+- Do not change research objectives, approved architecture, dataset splits or evaluation protocols without user approval.
+Working Principles
+- Inspect existing code and artifacts before implementing. Reuse working components; avoid unnecessary rewrites, abstractions and dependencies.
+- Work within the approved phase. Do not automatically advance to the next phase or launch expensive jobs.
+- For major changes, propose a plan and explain trade-offs before implementation. In Plan Mode, do not modify project files or launch jobs.
+- Never fabricate data, metrics, experiment results or execution status. Distinguish implemented, tested, evaluated and blocked.
+- Preserve existing datasets, checkpoints, prediction caches and historical experiments. Do not retrain detectors or regenerate reusable artifacts without justification and approval.
+- Report changed files, executed checks, actual results, limitations and next steps after each phase. Update the progress table in docs/PLAN_V5.md when appropriate.
+Code Standards
+- Maintain Python 3.11 compatibility; keep existing Python 3.13 CI checks where applicable. Ruff line length: 100 characters.
+- Use descriptive, full names for files, functions, variables, CLI commands and configuration keys. Avoid abbreviations such as cfg, gt, img, pred and n_, except established technical terms and existing schema/API contracts.
+- Write code, comments, docstrings and commit messages in English. Add type hints to public interfaces and docstrings where behavior is non-obvious.
+- Prefer small, focused modules, explicit interfaces and simple implementations. Avoid duplicated logic and premature optimization.
+- Keep runtime parameters in YAML configuration; do not hardcode thresholds, paths, cost weights or credentials.
+- Resolve project paths through alce.configuration.resolve_path(...) and configs/paths.yaml. Preserve ALCE_ENV and ALCE_PATH_<KEY> overrides.
+- Load manifests through the shared manifest loader so image paths resolve correctly across environments.
+- Use shared preprocessing, feature extraction and inference logic for offline pipelines and the API. Test parity between them.
+- Keep heavy dependencies (torch, ultralytics, transformers, cvat-sdk, streamlit) lazy-loaded or in optional dependency groups.
+- Use structured logging, meaningful error messages and explicit validation. Do not silently swallow failures.
+Research Integrity and Data Leakage
+- Ground truth is permitted only for offline supervision generation and evaluation, never as an inference feature or input to routing, aggregation or decision-making.
+- Respect the approved split protocol. Fit models, PCA, normalization and learned feature transforms on training data only; use validation for model selection and calibration data for calibration as specified in the current plan.
+- Never use final-test results to tune methods, thresholds or hyperparameters. Preserve and disclose the reused-holdout status where applicable.
+- Verify dataset versions, split hashes, class mapping, prediction alignment and artifact provenance. Do not silently change matching rules or target definitions.
+- Record seeds, configuration, artifact versions and experimental settings. Compare against appropriate baselines and report negative results honestly.
+- No human annotation-time measurements are available in this project. Label all proxy costs and simulated workloads explicitly; never present them as measured human time or actual time saved.
+Execution and Artifacts
+- Use Kaggle CLI for read-only resource discovery and verification when appropriate. Do not assume credentials, quotas, hardware or artifact availability.
+- Obtain user approval before launching expensive Kaggle jobs, uploading private datasets, or modifying remote resources.
+- Long-running jobs must support atomic writes, incremental outputs, sharding, resume and time limits where applicable (--shard i/N, --resume-from, --time-limit-hours).
+- Record CLI execution time and resource usage in the appropriate compute_log.jsonl; retain configuration and provenance alongside experiment outputs.
+- Keep Kaggle notebooks thin: call reusable package code rather than duplicating implementation in notebooks.
+- Never expose API keys, tokens or secrets in code, logs, notebooks, Git history or chat. Use environment variables and Kaggle Secrets. Keep private datasets and artifacts private.
+- Each person uses their own Kaggle account.
+Testing and Quality Gates
+Write tests alongside implementation. Cover normal cases, edge cases, invariants, empty inputs and offline/inference parity as appropriate.
 
-Với mỗi ảnh BDD100K: YOLO26s (fine-tune trên BDD) sinh pre-label → DINOv3 (đóng băng) cho đặc trưng ảnh → LightGBM đoán chất lượng Q, xác suất có lỗi p_bad và số thao tác ADD/DELETE/RESIZE/RELABEL → bộ mô phỏng chi phí tính C_sửa, C_vẽ-mới → gate quyết định có gọi **Jev** (TypeSafe AI) không → fusion cập nhật ước lượng → policy chọn **ACCEPT / CORRECTION / MANUAL** → CVAT adapter tạo task. **Không dùng người thật**: mọi thời gian là giây mô phỏng từ GT, không phải thời gian đo.
-
-Nguồn sự thật: `PROJECT_PLAN.md` (plan v2.0, 07/12/2026: taxonomy mục 4, kiến trúc mục 5–6, quy trình mục 7, baseline/metric mục 8, CVAT mục 9, cấu trúc mục 10). Tiến độ: `docs/ROADMAP.md`. Code của plan cũ (Student, VLM teacher, pilot đo thời gian) đã xóa; xem lại bằng tag git `plan-v1-final`.
-
-## Cấu trúc
-```
-configs/        dataset, detector, dinov3, matching, cost_profiles, estimator, routing, jev, cvat, paths
-src/alce/
-  data/         đọc nhãn BDD, prepare (manifest + GT sạch), splits (nhóm theo session + hash), schema
-  detectors/    train (xuất dataset YOLO, fine-tune, đánh giá), infer (pre-label -> parquet theo phần)
-  matching/     iou, hungarian (gán có dummy), taxonomy (ADD/DELETE/RESIZE/RELABEL/KEEP, điểm Q)
-  simulator/    cost (C_c, C_m, oracle 3 nhánh, chi phí rework), targets
-  features/     handcrafted, dinov3 (global), dense_pooling, extract (theo phần, chạy tiếp được)
-  estimators/   base (LightGBM, PCA trong fold, OOD), estimator (direct / operation, OOF), counts,
-                uncertainty (CQR), probability_calibration (isotonic), fusion
-  judges/       jev_adapter (HTTP, retry, fallback), questions, overlay, cache
-  routing/      policy (3 nhánh + cận Clopper-Pearson), gate, budget, decide
-  annotation/   cvat_adapter, formats
-  evaluation/   metrics, policy_replay (B0–B11), bootstrap, sensitivity
-  service/      inference (một ảnh qua pipeline đã khóa), api (FastAPI: /health /predict /metrics)
-  pipeline.py   lệnh `alce` = `python -m alce.pipeline`
-dashboard/app.py  Streamlit; trang "Live demo" gọi API (ALCE_API_URL)
-kaggle/         detector_finetune.ipynb, predict_and_features.ipynb (notebook mỏng gọi `alce ...`)
-tests/          pytest; tests/fixtures/bdd/ = 20 ảnh mẫu; test_pipeline_end_to_end chạy cả pipeline
-```
-
-## Lệnh (thứ tự mục 10.3)
-```
-pip install -e ".[dev]"             # thêm .[vision] (YOLO/DINOv3), .[cvat], .[dashboard] khi cần
-ruff format . ; ruff check .
+Run before committing and at the end of each phase:
+ruff format .
+ruff check .
 pytest -m "not slow"
-alce prepare                        # manifest + GT + chia tập (cần nhãn train + val)
-alce export-yolo-dataset ; alce train-detector --time-limit-hours 11 [--resume-from last.pt]
-alce evaluate-detector              # khóa ngưỡng pre-label trong configs/detector.yaml
-alce predict-detector --shard 1/2   # -> data/predictions/<split>/
-alce build-targets                  # -> data/targets/targets.parquet
-alce extract-features --shard 1/2   # --no-with-dinov3 để chỉ chạy đặc trưng thủ công
-alce train-estimator                # B4–B7, OOF 5 fold, dự đoán đóng băng cho val/cal/test
-alce collect-jev --limit 100 ; alce train-fusion    # cần TYPESAFE_API_KEY
-alce collect-jev --no-send-image ; alce train-fusion --no-send-image   # ablation Jev
-alce tune-gate ; alce calibrate ; alce evaluate ; alce sensitivity
-alce decide ; alce export-cvat --batch-id demo --limit 50
-alce cvat-round-trip ; alce cvat-status --batch-id demo ; alce cvat-export --batch-id demo
-alce serve --device cuda            # API nội bộ, cần .[api]; rồi: streamlit run dashboard/app.py
-```
-
-## Quy tắc code
-- **Python 3.11** tương thích (Kaggle); CI chạy 3.11 và 3.13. Ruff dòng tối đa 100 ký tự.
-- **Đặt tên đầy đủ, nói rõ làm gì** cho file, hàm, biến, lệnh CLI, khóa config. Không viết tắt (`cfg`, `gt`, `img`, `pred`, `n_`…). Được giữ: thuật ngữ chuẩn (TP/FP/FN, IoU, BDD, YOLO, CVAT, CQR, OOF, OOD, PCA, API) và tên cột schema mục 7.2 (`n_add`, `proxy_corr`, `oracle_route`, `p_bad`…).
-- Code, comment, docstring, commit message bằng **tiếng Anh**.
-- Đường dẫn chỉ qua `alce.configuration.resolve_path(...)` + `configs/paths.yaml` (`ALCE_ENV` = local | kaggle | server; `ALCE_PATH_<KHÓA>` ghi đè). Tham số đặt trong `configs/*.yaml`. Đường dẫn ảnh trong manifest là của nơi chạy `prepare`; đọc manifest qua `load_manifest()` (pipeline) để tự đổi sang thư mục `bdd_images_*` của môi trường hiện tại.
-- Mỗi lệnh `alce` ghi thời gian chạy vào `experiments/compute_log.jsonl`; `evaluate` gom thành mục `compute` trong `report.json`.
-- `evaluate` ghi đường risk–coverage (`risk_coverage_curves.csv`, AURC trong `report.json`) và độ phủ ở từng mức rủi ro `accept.risk_coverage_levels` (`risk_coverage_levels.csv`; ngưỡng chọn trên `calibration` bằng SGR).
-- Gói nặng (torch, ultralytics, transformers, cvat-sdk, streamlit) import trong hàm hoặc nằm trong extra.
-- API và `extract-features` dùng chung `build_feature_frame` + `YoloDetector`: đổi cách tính đặc trưng ở đó, đừng viết bản riêng cho API (`tests/test_service.py` đối chiếu hai đường).
-- Job dài phải chạy tiếp được: ghi theo phần (part file, ghi nguyên tử), `--shard i/N`, `--resume-from`, `--time-limit-hours`.
-
-## Quy tắc chống rò rỉ (plan mục 3.1, 7)
-- GT chỉ dùng để tạo target và chấm offline; đặc trưng, gate, policy, `decide` không đọc GT.
-- Detector chỉ thấy `detector_train`/`detector_val`. Estimator fit trên `estimator_train`; chọn tham số/gate trên `estimator_val`; CQR + cận ACCEPT trên `calibration`; `final_test` (= official val) chạy một lần theo protocol đã khóa.
-- PCA, chuẩn hóa, tham chiếu OOD fit trong từng lần fit (trong fold). Fusion dùng dự đoán OOF.
-- Jev: không gửi GT, target, oracle, tên file chứa nhãn; không tự bịa output; khóa model `jev-1.14.0`.
-- Sau lần `prepare` đầu: dán sha256 chia tập vào `configs/dataset.yaml` (`expected_split_sha256`). Đổi chia tập, ngưỡng matching, bảng chi phí gốc hay ngưỡng pre-label = phải tạo lại target và báo trưởng nhóm.
-
-- Plan v2.1 (mục 13.3), các điểm phải giữ trong code:
-  - `bad` = lỗi nghiêm trọng (object ≥ 32×32 px, hoặc pedestrian/rider ≥ 16×16 px; RESIZE thô khi IoU < 0,5), dùng cho oracle, p_bad và false acceptance. `bad_any` chỉ để báo cáo.
-  - ACCEPT sai tính rework × `false_acceptance_penalty_factor` (λ = 2). Đừng để λ = 1: khi đó always-ACCEPT có chi phí bằng oracle.
-  - Policy luôn chặn ACCEPT khi `p_critical_miss` > 0,10 hoặc khi không có ước lượng này. Ngưỡng này không đưa vào lưới tune.
-  - `critical_miss`: pedestrian/rider quan trọng không được đóng khung là người (sót, bị gán lớp khác, hoặc IoU < 0,5).
-  - Mọi nơi dùng policy đã khóa (`decide`, `evaluate`, `sensitivity`, API) phải đi qua `locked_routing_policy(locked)`, không gọi `RoutingPolicy(**locked["policy"])`: ACCEPT chỉ bật cho nguồn ước lượng (`base` / `fused`) có `accept_checks` do `calibrate` ghi.
-
-## Test
-- Viết test cùng code. Test cần dữ liệu thật/trọng số: `@pytest.mark.slow` và tự `skip` khi thiếu. CI chỉ cài `.[dev]` (không torch).
-- Jev và CVAT test bằng transport/đối tượng giả: không bao giờ gọi API thật trong test.
-
-## Git
-- Trước mỗi commit: `ruff format .`, `ruff check .`, `pytest -m "not slow"` — **chỉ commit khi tất cả qua**.
-- Commit thẳng vào `dev` (`git pull --rebase` trước khi push). `main` chỉ nhận `dev` qua PR ở mốc V1/V2/V3.
-- Commit message: `W3: <mô tả>` (tuần trong roadmap mục 11.1) hoặc `docs:`/`fix:`.
-- Không commit dữ liệu BDD, trọng số, cache, `data/`, `models/`, `experiments/`, `outputs/`, `.claude/`, `.env`. Ngoại lệ: `tests/fixtures/bdd/`.
-
-## Lưu ý kỹ thuật đã gặp
-- YOLO26: dùng API công khai (`model.predict`, `boxes.xyxy/conf/cls`); end-to-end, không NMS. Không giả định có logits.
-- DINOv3 ViT-S/16: `last_hidden_state = [CLS, 4 register, patch]`; resize thẳng 640x352 → lưới 22 x 40. LayerNorm/attention giữ fp32.
-- Jev API: `POST https://api.typesafe.ai/v1/systemone`, header `Authorization: Bearer`, ảnh cần header `TypeSafe-Danger-Zone-Images: true`, ảnh 280–1568 px mỗi cạnh; retry chỉ 429/529.
-- Windows: script Python dài ghi ra file rồi chạy; đặt `PYTHONIOENCODING=utf-8` khi in tiếng Việt. Cache Hugging Face ở `E:\huggingface` (`HF_HOME`).
-- Notebook trong `kaggle/` đang mở trong VS Code có thể bị lưu đè bằng bản cũ: kiểm `git diff` trước khi commit.
-- Kaggle: repo private → clone bằng secret `GITHUB_TOKEN` (xóa khỏi git config ngay sau clone); DINOv3 cần `HF_TOKEN`; dataset đặc trưng để Private.
-
-## Làm việc với người dùng
-- Trả lời bằng tiếng Việt, giải thích bằng lời thường.
-- Báo rõ khi cần người dùng làm: tải dữ liệu, chạy notebook Kaggle, tạo token/secret (không bao giờ dán token vào chat), dựng CVAT, mở PR.
-- Kaggle: mỗi người chỉ dùng tài khoản của mình.
+- Commit only when all required checks pass. Report any skipped or unexecuted checks explicitly.
+- Mark tests requiring real data, model weights or optional heavy dependencies as slow; skip cleanly when prerequisites are missing. CI must work with .[dev] without torch.
+- Mock external services such as CVAT and Kaggle in automated tests. Never call real external APIs from unit tests.
+- Use real-data smoke tests and experiment acceptance criteria from the approved plan when evaluating research phases. Passing unit tests does not establish model effectiveness.
+Git and File Safety
+- Work on the approved development or feature branch; follow the current plan's branch strategy. For V5, use v5 created from dev.
+- Inspect Git status and diffs before editing or switching branches. Preserve existing user changes, including untracked files.
+- Do not delete, reset, overwrite, stash or force-push user work without explicit approval. Do not merge or push unless requested.
+- Keep commits focused, with descriptive English messages. Review diffs before committing, especially notebooks that may be open in an editor.
+- Do not commit BDD data, weights, caches, data/, models/, experiments/, outputs/, .claude/, .env or credentials. Existing approved test fixtures under tests/fixtures/bdd/ are exempt.
+- main receives reviewed changes through pull requests; do not commit directly to it.
+Environment Notes
+- YOLO26: use public prediction APIs (model.predict, boxes.xyxy, boxes.conf, boxes.cls); do not assume logits or conventional NMS outputs.
+- DINOv3: account for CLS/register tokens and patch-grid dimensions; verify preprocessing and spatial alignment rather than hardcoding feature shapes.
+- Windows: use UTF-8 for text output and configured cache paths. Avoid machine-specific paths in source code.
+Communication
+- Communicate with the user in Vietnamese; retain standard English technical terms.
+- Explain important technical and research decisions in plain language, including assumptions and trade-offs.
+- Inspect available evidence before asking questions. Ask only when missing information or approval materially affects correctness or safety.
+- Clearly state when user action is required, such as Kaggle access, secrets setup, CVAT deployment or approval of a phase.

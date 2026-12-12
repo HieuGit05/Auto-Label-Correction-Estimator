@@ -7,7 +7,7 @@ và chi phí mô phỏng, có thể hỏi thêm mô hình đánh giá Jev, rồi
 > Mọi thời gian/chi phí là **mô phỏng từ GT** (bảng đơn giá giả định + phân tích độ nhạy), không
 > phải thời gian người gán nhãn đo được.
 
-- Kế hoạch: [PROJECT_PLAN.md](PROJECT_PLAN.md) · Tiến độ: [docs/ROADMAP.md](docs/ROADMAP.md)
+- Kế hoạch và tiến độ: [docs/PLAN_V5.md](docs/PLAN_V5.md) (plan cũ xem trong lịch sử git)
 
 ## Cài đặt
 
