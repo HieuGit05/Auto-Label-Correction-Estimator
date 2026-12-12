@@ -157,6 +157,7 @@ def test_version_compatibility() -> None:
 class FakeTask:
     def __init__(self, task_id: int, name: str) -> None:
         self.id, self.name, self.size, self.status = task_id, name, 0, "annotation"
+        self.project_id = 6
         self.shapes: list = []
         self.frame_names: list[str] = []
 
@@ -210,6 +211,7 @@ class FakeClient:
 
     def _create(self, spec):
         task = FakeTask(100 + len(self.project.tasks), spec.name)
+        task.project_id = spec.project_id
         self.project.tasks.append(task)
         return task
 
@@ -243,3 +245,112 @@ def test_task_creation_is_idempotent_and_refuses_other_projects(settings, tmp_pa
     other = SandboxCvat(FakeClient(FakeProject("my-real-project")), settings)
     with pytest.raises(PermissionError):
         other.create_task(plan, image)
+
+
+def test_writes_require_the_configured_sandbox_id(settings, tmp_path) -> None:
+    pytest.importorskip("cvat_sdk")
+    image = tmp_path / "img-1.jpg"
+    image.write_bytes(b"x")
+    project = FakeProject(settings.sandbox_project_name)
+    project.id = settings.sandbox_project_id + 1  # right name, wrong id
+    sandbox = SandboxCvat(FakeClient(project), settings)
+    with pytest.raises(PermissionError):
+        sandbox.create_task(plan_task(_payload("quick_review"), settings, "m", 0.5), image)
+    with pytest.raises(PermissionError):
+        sandbox.apply_schema()
+
+
+def test_shape_comparison_checks_counts_coordinates_and_attributes(settings) -> None:
+    from alce.annotation.v5_cvat import compare_shapes, plan_shapes
+
+    plan = plan_task(_payload("targeted_model"), settings, "m", 0.5)
+    expected = plan_shapes(plan, settings)
+    assert len(expected) == 3 and expected[2]["label"] == settings.region_label
+    exported = [{**shape, "points": [p + 0.2 for p in shape["points"]]} for shape in expected]
+    result = compare_shapes(expected, exported[::-1], 0.5)
+    assert result["passed"] and result["matched"] == 3
+    assert result["largest_corner_difference_pixels"] == pytest.approx(0.2)
+    wrong = [dict(shape) for shape in expected]
+    wrong[0] = {**wrong[0], "attributes": {**wrong[0]["attributes"], "alce_flag": "none"}}
+    assert compare_shapes(expected, wrong, 0.5)["attribute_mismatches"]
+    assert not compare_shapes(expected, expected[:2], 0.5)["passed"]
+    assert not compare_shapes(expected[:2], expected, 0.5)["passed"]
+    moved = [{**expected[0], "points": [p + 3 for p in expected[0]["points"]]}, *expected[1:]]
+    assert not compare_shapes(expected, moved, 0.5)["passed"]
+
+
+def test_exported_shapes_reads_rectangles_and_attributes(settings) -> None:
+    from alce.annotation.v5_cvat import exported_shapes
+
+    shapes = exported_shapes(EXPORT)
+    labels = sorted(shape["label"] for shape in shapes)
+    assert settings.region_label in labels and "car" in labels
+    car = next(shape for shape in shapes if shape["label"] == "car")
+    assert car["attributes"][settings.box_flag_attribute] == "check_resize"
+
+
+def test_schema_preservation_detects_changed_existing_labels() -> None:
+    from alce.annotation.v5_cvat_commands import schema_preserved
+
+    before = [{"id": 1, "name": "car", "type": "rectangle", "attributes": []}]
+    added = [
+        {"id": 1, "name": "car", "type": "rectangle", "attributes": [{"id": 5, "name": "a"}]},
+        {"id": 2, "name": "alce_check_region", "type": "rectangle", "attributes": []},
+    ]
+    report = schema_preserved(before, added)
+    assert report["existing_unchanged"] and report["added_labels"] == ["alce_check_region"]
+    assert report["added_attributes"] == 1
+    renamed = [{"id": 1, "name": "truck", "type": "rectangle", "attributes": []}]
+    assert not schema_preserved(before, renamed)["existing_unchanged"]
+    with_attribute = [{**before[0], "attributes": [{"id": 5, "name": "a"}]}]
+    assert not schema_preserved(with_attribute, before)["existing_unchanged"]
+
+
+def test_locked_targeted_efforts_cannot_flag_a_prelabel_box() -> None:
+    import pandas as pd
+
+    from alce.configuration import load_configuration
+    from alce.object_errors.aggregation_engine import targeted_parameters
+    from alce.object_errors.targeted_flag_diagnostics import (
+        prelabel_flag_benefit_bound,
+        prelabel_flag_benefits,
+        targeted_flag_report,
+    )
+    from alce.object_errors.workflow_cost import WorkflowParameters
+
+    parameters = WorkflowParameters.from_configuration(None, load_configuration("v5/workflow"))
+    locked = targeted_parameters(parameters, 8.0, 8.0)  # locked P4.1 / P5 efforts
+    bound = prelabel_flag_benefit_bound(locked)
+    assert bound["benefit_upper_bound_seconds"] == pytest.approx(
+        parameters.resize + parameters.relabel - 8.0
+    )
+    assert not bound["a_box_can_be_flagged"]
+    worst = pd.DataFrame(
+        {
+            "image_id": ["a", "a", "a"],
+            "p_delete": [0.0, 1.0, 0.0],
+            "p_resize_given_keep": [1.0, 0.0, 0.0],
+            "p_relabel_given_keep": [1.0, 0.0, 0.0],
+            "size_bucket": ["small", "large", "medium"],
+        }
+    )
+    benefits = prelabel_flag_benefits(worst, locked)
+    assert (benefits <= bound["benefit_upper_bound_seconds"] + 1e-9).all()
+    cheap = targeted_parameters(parameters, 8.0, 1.0)  # a cheap check can pay for itself
+    assert prelabel_flag_benefit_bound(cheap)["a_box_can_be_flagged"]
+    report = targeted_flag_report(worst, parameters, 8.0, 8.0, 0.5)
+    assert report["positive_benefit_boxes"] == 0
+    assert report["estimated_error_at_hint_threshold"]["boxes"] == 2
+
+
+def test_frame_count_of_a_task_without_data() -> None:
+    from alce.annotation.v5_cvat import frame_count
+
+    class NoSize:
+        @property
+        def size(self):
+            raise AttributeError("TaskRead has no attribute 'size'")
+
+    assert frame_count(NoSize()) == 0
+    assert frame_count(SimpleNamespace(size=None)) == 0
+    assert frame_count(SimpleNamespace(size=1)) == 1

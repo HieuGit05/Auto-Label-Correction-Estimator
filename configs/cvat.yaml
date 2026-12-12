@@ -12,7 +12,9 @@ smoke_test_image_count: 20
 # V5 P6: only the sandbox project above is used. ALCE warnings travel as an extra rectangle
 # label and alce_* attributes; the final dataset export removes all of them.
 v5:
+  sandbox_project_id: 6            # every V5 write checks this id and the SIMULATED name
   task_name_prefix: alce-v5p6
+  technical_manual_task_name: ALCE-V5-MANUAL-TECHNICAL-TEST   # test fixture, not a model route
   export_format: CVAT for images 1.1
   import_format: CVAT 1.1        # importer name of the same XML format (server 2.74)
   round_trip_tolerance_pixels: 0.5

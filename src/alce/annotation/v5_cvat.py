@@ -37,6 +37,7 @@ WORKFLOW_CONTENT = {
 @dataclass(frozen=True)
 class V5CvatSettings:
     sandbox_project_name: str
+    sandbox_project_id: int
     task_name_prefix: str
     export_format: str
     import_format: str
@@ -50,6 +51,7 @@ class V5CvatSettings:
     expected_objects_attribute: str
     segment_size: int
     image_quality: int
+    technical_manual_task_name: str = "ALCE-V5-MANUAL-TECHNICAL-TEST"
 
     @classmethod
     def from_configuration(cls) -> V5CvatSettings:
@@ -59,6 +61,7 @@ class V5CvatSettings:
         v5 = values["v5"]
         settings = cls(
             sandbox_project_name=values["sandbox_project_name"],
+            sandbox_project_id=int(v5["sandbox_project_id"]),
             task_name_prefix=v5["task_name_prefix"],
             export_format=v5["export_format"],
             import_format=v5["import_format"],
@@ -72,6 +75,7 @@ class V5CvatSettings:
             expected_objects_attribute=v5["expected_objects_attribute"],
             segment_size=int(values["segment_size"]),
             image_quality=int(values["image_quality"]),
+            technical_manual_task_name=v5["technical_manual_task_name"],
         )
         if not settings.sandbox_project_name.endswith(SIMULATED_MARKER):
             raise ValueError("the V5 CVAT integration writes only to a SIMULATED project")
@@ -206,6 +210,108 @@ def plan_task(
     return plan
 
 
+# --- shapes of a plan and of an export (pure) ---------------------------------------------------
+
+
+def plan_shapes(plan: V5TaskPlan, settings: V5CvatSettings) -> list[dict]:
+    """The rectangles a task receives: label, clipped corners and alce_* attribute values."""
+    from alce.annotation.formats import rectangle_points
+
+    width, height = plan.image_size
+    shapes = []
+    for box in plan.boxes:
+        shapes.append(
+            {
+                "label": box["class_name"],
+                "points": rectangle_points(box["xyxy"], width, height),
+                "attributes": {
+                    settings.box_flag_attribute: box["flag"],
+                    settings.error_probability_attribute: f"{box['error_probability']:.4f}",
+                },
+            }
+        )
+    for item in plan.regions:
+        shapes.append(
+            {
+                "label": settings.region_label,
+                "points": rectangle_points(item["xyxy"], width, height),
+                "attributes": {
+                    settings.region_source_attribute: item["source"],
+                    settings.expected_objects_attribute: f"{float(item['expected_objects']):.4f}",
+                },
+            }
+        )
+    return shapes
+
+
+def exported_shapes(xml_text: str) -> list[dict]:
+    """Rectangles of a "CVAT for images 1.1" annotations.xml with their attribute values."""
+    root = ElementTree.fromstring(xml_text)
+    return [
+        {
+            "label": box.get("label"),
+            "points": [float(box.get(key)) for key in ("xtl", "ytl", "xbr", "ybr")],
+            "attributes": {node.get("name"): node.text or "" for node in box.iter("attribute")},
+        }
+        for box in root.iter("box")
+    ]
+
+
+def compare_shapes(expected: list[dict], exported: list[dict], tolerance: float) -> dict:
+    """Pair each expected rectangle with an unused exported one of the same label within
+    `tolerance` pixels, preferring equal attribute values, then the smallest corner difference
+    (identical boxes with different flags pair correctly); report counts, the largest corner
+    difference and attribute mismatches."""
+
+    def mismatches(shape: dict, other: dict) -> list[str]:
+        return [
+            name
+            for name, value in shape["attributes"].items()
+            if other["attributes"].get(name) != value
+        ]
+
+    unused = list(range(len(exported)))
+    largest = 0.0
+    unmatched, attribute_mismatches = [], []
+    for index, shape in enumerate(expected):
+        options = []
+        for candidate in unused:
+            if exported[candidate]["label"] != shape["label"]:
+                continue
+            difference = max(
+                abs(a - b)
+                for a, b in zip(shape["points"], exported[candidate]["points"], strict=True)
+            )
+            if difference <= tolerance:
+                wrong = mismatches(shape, exported[candidate])
+                options.append((len(wrong), difference, candidate, wrong))
+        if not options:
+            unmatched.append(index)
+            continue
+        _, difference, best, wrong = min(options)
+        unused.remove(best)
+        largest = max(largest, difference)
+        attribute_mismatches += [
+            {
+                "shape": index,
+                "attribute": name,
+                "expected": shape["attributes"][name],
+                "exported": exported[best]["attributes"].get(name),
+            }
+            for name in wrong
+        ]
+    return {
+        "expected_shapes": len(expected),
+        "exported_shapes": len(exported),
+        "matched": len(expected) - len(unmatched),
+        "unmatched_expected": unmatched,
+        "unexpected_exported": len(unused),
+        "largest_corner_difference_pixels": round(largest, 4),
+        "attribute_mismatches": attribute_mismatches,
+        "passed": not unmatched and not unused and not attribute_mismatches,
+    }
+
+
 # --- project schema (pure) ----------------------------------------------------------------------
 
 
@@ -279,6 +385,14 @@ def contains_alce_metadata(xml_text: str, settings: V5CvatSettings) -> bool:
 def version_compatible(server_version: str, sdk_version: str) -> bool:
     """CVAT SDK and server share the major.minor version (the SDK's documented rule)."""
     return server_version.split(".")[:2] == sdk_version.split(".")[:2]
+
+
+def frame_count(task) -> int:
+    """Frames of a task; a task without uploaded data has no `size` field at all."""
+    try:
+        return int(task.size or 0)
+    except AttributeError:  # cvat_sdk ApiAttributeError
+        return 0
 
 
 class SandboxCvat:
@@ -355,14 +469,17 @@ class SandboxCvat:
         task = self.find_task(name)
         if task is None:
             return {"task_name": name, "exists": False}
-        annotations = task.get_annotations()
+        frames = frame_count(task)
+        # CVAT refuses to read annotations of a task without data (an interrupted creation)
+        shapes = len(task.get_annotations().shapes) if frames else 0
         return {
             "task_name": name,
             "exists": True,
             "task_id": task.id,
             "url": f"{self.client.api_map.host}/tasks/{task.id}",
             "status": task.status,
-            "shapes": len(annotations.shapes),
+            "frames": frames,
+            "shapes": shapes,
             "jobs": [
                 {"job_id": job.id, "stage": job.stage, "state": job.state}
                 for job in task.get_jobs()
@@ -372,8 +489,48 @@ class SandboxCvat:
     # -- writes (sandbox only) --
 
     def _require_sandbox(self, project) -> None:
-        if project is None or not project.name.endswith(SIMULATED_MARKER):
-            raise PermissionError("V5 CVAT writes are allowed in the SIMULATED sandbox only")
+        """Checked before every write: the configured id and the SIMULATED sandbox name."""
+        if (
+            project is None
+            or project.id != self.settings.sandbox_project_id
+            or project.name != self.settings.sandbox_project_name
+            or not project.name.endswith(SIMULATED_MARKER)
+        ):
+            raise PermissionError(
+                "V5 CVAT writes are allowed only in the SIMULATED sandbox project "
+                f"id {self.settings.sandbox_project_id}"
+            )
+
+    def schema_snapshot(self) -> list[dict]:
+        """Every label of the sandbox with its attribute specifications (ids included)."""
+        project = self.project()
+        if project is None:
+            return []
+        return sorted(
+            (
+                {
+                    "id": label.id,
+                    "name": label.name,
+                    "type": getattr(label, "type", None),
+                    "attributes": sorted(
+                        (
+                            {
+                                "id": attribute.id,
+                                "name": attribute.name,
+                                "input_type": str(attribute.input_type),
+                                "mutable": bool(attribute.mutable),
+                                "default_value": attribute.default_value,
+                                "values": list(attribute.values),
+                            }
+                            for attribute in label.attributes
+                        ),
+                        key=lambda item: item["name"],
+                    ),
+                }
+                for label in project.get_labels()
+            ),
+            key=lambda item: item["name"],
+        )
 
     def apply_schema(self) -> dict:
         """Add the alce_* attributes and the region label to the sandbox (labels are only
@@ -448,57 +605,25 @@ class SandboxCvat:
         """CVAT rectangle shapes of a plan with the label / attribute ids of the task."""
         from cvat_sdk.api_client import models
 
-        from alce.annotation.formats import rectangle_points
-
         labels = {label.name: label for label in task.get_labels()}
         specs = {
             (label.name, attribute.name): attribute.id
             for label in labels.values()
             for attribute in label.attributes
         }
-        width, height = plan.image_size
-        shapes = []
-        for box in plan.boxes:
-            name = box["class_name"]
-            shapes.append(
-                models.LabeledShapeRequest(
-                    type="rectangle",
-                    frame=0,
-                    label_id=labels[name].id,
-                    points=rectangle_points(box["xyxy"], width, height),
-                    attributes=[
-                        models.AttributeValRequest(
-                            spec_id=specs[(name, self.settings.box_flag_attribute)],
-                            value=box["flag"],
-                        ),
-                        models.AttributeValRequest(
-                            spec_id=specs[(name, self.settings.error_probability_attribute)],
-                            value=f"{box['error_probability']:.4f}",
-                        ),
-                    ],
-                )
+        return [
+            models.LabeledShapeRequest(
+                type="rectangle",
+                frame=0,
+                label_id=labels[shape["label"]].id,
+                points=shape["points"],
+                attributes=[
+                    models.AttributeValRequest(spec_id=specs[(shape["label"], name)], value=value)
+                    for name, value in shape["attributes"].items()
+                ],
             )
-        region = self.settings.region_label
-        for item in plan.regions:
-            shapes.append(
-                models.LabeledShapeRequest(
-                    type="rectangle",
-                    frame=0,
-                    label_id=labels[region].id,
-                    points=rectangle_points(item["xyxy"], width, height),
-                    attributes=[
-                        models.AttributeValRequest(
-                            spec_id=specs[(region, self.settings.region_source_attribute)],
-                            value=item["source"],
-                        ),
-                        models.AttributeValRequest(
-                            spec_id=specs[(region, self.settings.expected_objects_attribute)],
-                            value=f"{float(item['expected_objects']):.4f}",
-                        ),
-                    ],
-                )
-            )
-        return shapes
+            for shape in plan_shapes(plan, self.settings)
+        ]
 
     def create_task(self, plan: V5TaskPlan, image_path: Path) -> dict:
         """Create or reuse the task of a plan; annotations are imported once (idempotent)."""
@@ -511,6 +636,8 @@ class SandboxCvat:
         if not schema_is_ready(changes):
             raise RuntimeError("sandbox schema lacks the alce_* metadata: apply it first")
         task = self.find_task(plan.name)
+        if task is not None and task.project_id != project.id:
+            raise PermissionError(f"task {task.id} is not in the sandbox project")
         created = task is None
         if created:
             task = self.client.tasks.create(
@@ -518,7 +645,7 @@ class SandboxCvat:
                     name=plan.name, project_id=project.id, segment_size=self.settings.segment_size
                 ),
             )
-        if task.size in (None, 0):
+        if frame_count(task) == 0:
             task.upload_data(
                 [str(image_path)],
                 resource_type=ResourceType.LOCAL,

@@ -1989,12 +1989,10 @@ def v5_cvat_sandbox_schema(
 ) -> None:
     """P6: add the alce_* attributes and the alce_check_region label to the SIMULATED sandbox
     project (labels are added only). Without --apply only the needed change is shown."""
-    from alce.annotation.v5_cvat_commands import run_apply_schema, run_preflight
+    from alce.annotation.v5_cvat_commands import run_apply_schema
 
-    if not apply:
-        typer.echo(json.dumps(run_preflight().get("schema_changes"), indent=1))
-        return
-    typer.echo(json.dumps(run_apply_schema(), indent=1))
+    report = run_apply_schema(apply)
+    typer.echo(json.dumps({k: v for k, v in report.items() if k != "labels_after"}, indent=1))
 
 
 @app.command("v5-cvat-round-trip")
@@ -2006,7 +2004,60 @@ def v5_cvat_round_trip(
     from alce.annotation.v5_cvat_commands import run_round_trip
 
     report = run_round_trip(device)
-    typer.echo(json.dumps({"passed": report["passed"], "workflows": list(report["results"])}))
+    typer.echo(
+        json.dumps(
+            {
+                "passed": report["passed"],
+                "workflows": {k: v["passed"] for k, v in report["results"].items()},
+                "technical_manual_task": report["technical_manual_task"]["passed"],
+            }
+        )
+    )
+
+
+@app.command("v5-targeted-flag-check")
+def v5_targeted_flag_check(
+    device: Annotated[str, typer.Option(help="device of the serving engine")] = "cpu",
+) -> None:
+    """P6: why the locked Targeted policy flags no pre-label box, and the engine -> API -> CVAT
+    plan mapping of its flags (read-only; experiments/v5/p6/targeted_flag_check.json)."""
+    from alce.annotation.v5_cvat_commands import run_targeted_flag_check
+
+    report = run_targeted_flag_check(device)
+    typer.echo(json.dumps({k: v for k, v in report.items() if k != "mapping"}, indent=1))
+
+
+@app.command("v5-smoke-test")
+def v5_smoke_test(
+    device: Annotated[str, typer.Option(help="device of the engine and the detector")] = "cpu",
+    limit: Annotated[int, typer.Option(help="fixture images")] = 20,
+) -> None:
+    """P6.5: end-to-end smoke test and latency of the V5 API on the fixture images
+    (experiments/v5/p6/smoke_<device>.json). CVAT stays read-only."""
+    from alce.service.v5_smoke import run_smoke_test
+
+    report = run_smoke_test(device, limit)
+    typer.echo(
+        json.dumps(
+            {
+                "passed": report["passed"],
+                "payload_problems": report["payload_problems"],
+                "checks": report["checks"],
+                "latency_seconds_warm": report["latency_seconds_warm"],
+                "startup_seconds": report["startup_seconds"],
+            },
+            indent=1,
+        )
+    )
+
+
+@app.command("v5-p6-acceptance")
+def v5_p6_acceptance() -> None:
+    """P6.5: technical acceptance of P6 from the stored reports
+    (experiments/v5/p6/p6_acceptance.json)."""
+    from alce.service.v5_smoke import run_p6_acceptance
+
+    typer.echo(json.dumps(run_p6_acceptance(), indent=1))
 
 
 for _registered in app.registered_commands:

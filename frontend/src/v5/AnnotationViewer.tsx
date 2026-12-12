@@ -23,7 +23,7 @@ function Heatmap({ analysis }: { analysis: Analysis }) {
     heatmap.values.forEach((row, rowIndex) => row.forEach((value, columnIndex) => {
       const offset = (rowIndex * heatmap.columns + columnIndex) * 4
       const intensity = Math.sqrt(value / maximum)
-      image.data.set([196, 112, 255, Math.round(intensity * 190)], offset)
+      image.data.set([170, 60, 255, Math.round(intensity * 230)], offset)
     }))
     context.putImageData(image, 0, 0)
   }, [heatmap])
