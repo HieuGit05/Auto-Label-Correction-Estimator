@@ -11,7 +11,9 @@ Steps (approved protocol, configs/v5/aggregation.yaml):
      the V4 challenge groups, decision policies against constants, oracle and V4 (same cost
      model), workload-risk curves, per-image outputs.
 Workflow parameters (anchors, lambda, cost profile) are read unchanged; the constant workflows
-keep the efforts tuned on estimator_train in P1. final_test is never read.
+keep the efforts tuned on estimator_train in P1 (primary comparison). P4.1 adds a fairness check:
+the constant workflows re-tuned on cal-B with the same search space as the model's targeted
+workflow. final_test is never read.
 """
 
 from __future__ import annotations
@@ -39,7 +41,9 @@ from alce.object_errors.diagnostics import (
     TARGETED_CONFIDENCE,
     WorkflowEfforts,
     equal_risk_comparison,
+    evaluate_split,
     ground_truth_size_counts,
+    tune_efforts,
 )
 from alce.object_errors.head_calibration import (
     CAL_A,
@@ -51,6 +55,7 @@ from alce.object_errors.head_calibration import (
 )
 from alce.object_errors.head_scoring import aggregation_settings, load_scores
 from alce.object_errors.inspection_items import unified_items
+from alce.object_errors.protocol_provenance import provenance
 from alce.object_errors.region_estimator import cell_items
 from alce.object_errors.workflow_cost import (
     WorkflowParameters,
@@ -463,6 +468,7 @@ def run_aggregation(skip_tuning: bool = False) -> dict:
         "best_constant_policy_p1": best_constant,
         "workflow_version": workflow_values["version"],
         "workflow_parameters": asdict(parameters),
+        "provenance": provenance(settings["selected_heads"]),
     }
     locked_path = resolve_path("models") / "v5" / "locked_protocol.json"
     locked_path.parent.mkdir(parents=True, exist_ok=True)
@@ -517,6 +523,13 @@ def run_aggregation(skip_tuning: bool = False) -> dict:
         context_val, result, groups_val, stats, settings, v4["frame"]
     )
     report["flags"] = flag_summary(result)
+    report["fair_tuning"] = fair_tuning_report(
+        context_b, context_val, result, groups, stats, settings, parameters, workflow_values
+    )
+    locked["fair_tuning_constant_efforts_cal_b"] = report["fair_tuning"]["efforts_cal_b"]
+    locked["fair_tuning_confidence_thresholds_cal_b"] = report["fair_tuning"]["thresholds_cal_b"]
+    write_json(locked, locked_path)
+    _log("fair tuning done")
     per_image = per_image_frame(context_val, result, per_image_policies, v4["frame"])
     per_image.to_parquet(output / "per_image_estimator_val.parquet", index=False)
     per_image_frame(
@@ -1034,6 +1047,64 @@ def challenge_report(context, result, groups_val, stats, settings, v4_frame) -> 
             for name, column in GT_COUNTS.items()
         }
         report[group_name] = entry
+    return report
+
+
+CONSTANT_WORKFLOWS = ["quick_review", TARGETED_CONFIDENCE, "full_review", "manual"]
+
+
+def fair_tuning_report(
+    context_b, context_val, result, groups, stats, settings, parameters, workflow_values
+) -> dict:
+    """Constant workflows re-tuned on cal-B with the search space of the model's targeted
+    workflow (same glance / verify lists); best re-tuned constant chosen on cal-B; V5
+    cost-sensitive against it on estimator_val. The P1 anchors stay the primary comparison."""
+    grid = settings["targeted_effort_grid"]
+    search = {
+        "glance_grid": grid["glance"],
+        "verify_grid": grid["verify"],
+        "full_scan_grid": settings["fair_tuning"]["full_scan_grid"],
+    }
+    efforts, thresholds, log = tune_efforts(
+        context_b.tables,
+        context_b.size_counts,
+        parameters,
+        search,
+        workflow_values["confidence_flag_baseline"],
+    )
+
+    def evaluate(context) -> pd.DataFrame:
+        return evaluate_split(context.tables, context.size_counts, parameters, efforts, thresholds)
+
+    on_b = evaluate(context_b)
+    means_b = {w: float(on_b[f"{w}__decision_objective"].mean()) for w in CONSTANT_WORKFLOWS}
+    best = min(means_b, key=means_b.get)
+    on_val = evaluate(context_val).set_index("image_id").reindex(result["predicted"].index)
+    routes = policy.route_cost_sensitive(result["predicted"], WORKFLOWS)
+    v5 = policy.picked(result["realized"], routes, "decision_objective").to_numpy(float)
+    report = {
+        "search_space": search,
+        "efforts_cal_b": asdict(efforts),
+        "thresholds_cal_b": [float(v) for v in thresholds],
+        "tuning_log_cal_b": log,
+        "mean_objective_cal_b": {w: _round(v) for w, v in means_b.items()},
+        "best_retuned_constant_cal_b": best,
+        "estimator_val_means": {
+            w: {
+                q: _round(on_val[f"{w}__{q}"].mean())
+                for q in ("annotation_workload", "residual_errors", "decision_objective")
+            }
+            for w in CONSTANT_WORKFLOWS
+        },
+        f"cost_sensitive - retuned {best} decision_objective": stats.difference(
+            groups, v5, on_val[f"{best}__decision_objective"].to_numpy(float)
+        ),
+        "note": (
+            "Fairness check only: the primary comparison keeps the P1 anchors (efforts tuned on "
+            "estimator_train). Re-tuned constants use the same glance / verify lists as the "
+            "model's targeted workflow."
+        ),
+    }
     return report
 
 

@@ -7,7 +7,7 @@
 #     estimator_val compares the declared alternatives; then everything is locked,
 #   - anchors, penalty factor and cost profiles come from configs/v5/workflow.yaml and
 #     configs/cost_profiles.yaml unchanged; final_test is never read.
-version: v5-aggregation-1
+version: v5-aggregation-2           # P4.1: one declared expansion round of the cal-B search
 seed: 42
 
 selected_heads:
@@ -22,7 +22,8 @@ calibration_halves:
 
 # B2 cell map -> inspectable regions (square windows of cells, greedy peak selection).
 regions:
-  side_cells_grid: [4, 6, 8]           # 64 / 96 / 128 px at 16 px per cell; chosen on cal-B
+  # P4 v1 searched [4, 6, 8] and chose 8 (upper edge); P4.1 expands once (declared before running)
+  side_cells_grid: [4, 6, 8, 10, 12, 16]   # 64 ... 256 px at 16 px per cell; chosen on cal-B
   maximum_regions_per_image: 20
   minimum_expected_objects: 0.02       # a window with less expected mass is not an item
   # a region whose peak cell centre lies inside a kept candidate box is merged into it (one item)
@@ -37,9 +38,19 @@ missing_count:
 
 # Efforts of the model-flagged targeted workflow, chosen on cal-B (lowest realized mean J).
 # Constant workflows keep the efforts tuned on estimator_train in P1.
+# P4 v1 searched glance [1..12] x verify [1, 2, 4] and chose 12 / 4 (both upper edges); P4.1 expands
+# once, declared before running. The same value lists are given to every workflow that has the
+# parameter (fair_tuning below), so no workflow gets a finer or wider search than another.
 targeted_effort_grid:
-  glance: [1.0, 2.0, 3.0, 5.0, 8.0, 12.0]
-  verify: [1.0, 2.0, 4.0]
+  glance: [1.0, 2.0, 3.0, 5.0, 8.0, 12.0, 20.0, 30.0]
+  verify: [1.0, 2.0, 4.0, 8.0]
+
+# Fairness check (P4.1): the constant workflows are re-tuned on cal-B with the same search space
+# (glance and verify lists above; full-scan grid and confidence thresholds as declared in
+# configs/v5/workflow.yaml). Reported next to the P1 anchors, which stay the primary comparison
+# (best constant, q and anchors are not changed).
+fair_tuning:
+  full_scan_grid: [5.0, 10.0, 20.0, 30.0, 45.0, 60.0, 90.0, 120.0]
 
 policies:
   # cost-sensitive: per image the workflow with the lowest predicted J
