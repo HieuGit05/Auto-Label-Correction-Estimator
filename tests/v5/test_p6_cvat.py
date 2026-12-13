@@ -121,6 +121,13 @@ def test_schema_changes(settings) -> None:
         settings.region_source_attribute,
         settings.expected_objects_attribute,
     ]
+    # v5-qc batches add one image-level guidance tag label
+    assert schema_changes(ready, settings)["guidance_label_to_add"]
+    ready[settings.guidance_label] = list(settings.guidance_attributes[:-1])
+    assert schema_changes(ready, settings)["guidance_attributes_to_add"] == [
+        settings.guidance_attributes[-1]
+    ]
+    ready[settings.guidance_label] = list(settings.guidance_attributes)
     assert schema_is_ready(schema_changes(ready, settings))
     assert schema_changes({**ready, "dog": []}, settings)["unexpected_labels"] == ["dog"]
 

@@ -25,3 +25,9 @@ v5:
   region_source_attribute: alce_source
   region_source_values: [missing_region, missing_candidate]
   expected_objects_attribute: alce_expected_objects
+  # v5-qc batches: one task per (batch, decision group, quality target). Each frame carries its
+  # own guidance as an image-level tag (decision, option, simulated workload, expected errors).
+  batch_task_name_prefix: alce-v5qc
+  guidance_label: alce_guidance
+  guidance_attributes: [alce_decision, alce_option, alce_predicted_seconds, alce_predicted_error_rate, alce_target]
+  batch_image_limit: 10            # demo scope only; the code has no structural limit

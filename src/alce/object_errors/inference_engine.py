@@ -422,13 +422,16 @@ def suggested_box_action(row: pd.Series, threshold: float = 0.5) -> str:
     return action if probability >= threshold else "keep"
 
 
-def quality_constrained_block(pipeline: LockedPipeline, row: pd.Series) -> dict | None:
-    """The v5-qc decision of one image (additive; the `decision` block keeps the P5 policy)."""
+def quality_constrained_block(
+    pipeline: LockedPipeline, row: pd.Series, ranked_region_keys: list[int] = ()
+) -> dict | None:
+    """The v5-qc decision of one image: the product decision. The `decision` block keeps the P5
+    policy as the research baseline (historical P6 checks read it)."""
     if pipeline.quality_constrained is None:
         return None
     from alce.object_errors.quality_constrained_protocol import payload_block
 
-    return payload_block(pipeline.quality_constrained, row)
+    return payload_block(pipeline.quality_constrained, row, ranked_region_keys)
 
 
 def image_payload(pipeline: LockedPipeline, scored: dict, image_id: str) -> dict:
@@ -557,6 +560,7 @@ def image_payload(pipeline: LockedPipeline, scored: dict, image_id: str) -> dict
             else str(row["correction_sub_mode"]),
             "internal_workflow": route,
             "workflow_display_name": WORKFLOW_DISPLAY[route],
+            "role": "research baseline (P5 policy); the product decision is quality_constrained",
             "policy": "cost-sensitive (lambda "
             f"{pipeline.parameters.penalty_factor:g}, profile {pipeline.parameters.profile_name})",
             "reason": decision_reason(row, route),
@@ -616,7 +620,9 @@ def image_payload(pipeline: LockedPipeline, scored: dict, image_id: str) -> dict
             },
         },
         "workflows": workflows,
-        "quality_constrained": quality_constrained_block(pipeline, row),
+        "quality_constrained": quality_constrained_block(
+            pipeline, row, [item["region_key"] for item in region_items]
+        ),
         "boxes": box_items,
         "visualization": {
             "suggested_action_threshold": threshold,

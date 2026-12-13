@@ -52,6 +52,10 @@ class V5CvatSettings:
     segment_size: int
     image_quality: int
     technical_manual_task_name: str = "ALCE-V5-MANUAL-TECHNICAL-TEST"
+    batch_task_name_prefix: str = "alce-v5qc"
+    guidance_label: str = "alce_guidance"
+    guidance_attributes: tuple[str, ...] = ()
+    batch_image_limit: int = 10
 
     @classmethod
     def from_configuration(cls) -> V5CvatSettings:
@@ -76,6 +80,10 @@ class V5CvatSettings:
             segment_size=int(values["segment_size"]),
             image_quality=int(values["image_quality"]),
             technical_manual_task_name=v5["technical_manual_task_name"],
+            batch_task_name_prefix=v5["batch_task_name_prefix"],
+            guidance_label=v5["guidance_label"],
+            guidance_attributes=tuple(v5["guidance_attributes"]),
+            batch_image_limit=int(v5["batch_image_limit"]),
         )
         if not settings.sandbox_project_name.endswith(SIMULATED_MARKER):
             raise ValueError("the V5 CVAT integration writes only to a SIMULATED project")
@@ -88,7 +96,12 @@ class V5CvatSettings:
             self.error_probability_attribute,
             self.region_source_attribute,
             self.expected_objects_attribute,
+            *self.guidance_attributes,
         )
+
+    @property
+    def metadata_labels(self) -> set[str]:
+        return {self.region_label, self.guidance_label}
 
 
 # --- task plan (pure) ---------------------------------------------------------------------------
@@ -318,7 +331,7 @@ def compare_shapes(expected: list[dict], exported: list[dict], tolerance: float)
 def schema_changes(labels: dict[str, list[str]], settings: V5CvatSettings) -> dict:
     """What the sandbox schema lacks. `labels`: label name -> attribute names."""
     missing_classes = sorted(set(BDD_CLASSES) - set(labels))
-    unexpected = sorted(set(labels) - set(BDD_CLASSES) - {settings.region_label})
+    unexpected = sorted(set(labels) - set(BDD_CLASSES) - settings.metadata_labels)
     box_attributes = (settings.box_flag_attribute, settings.error_probability_attribute)
     region_attributes = (settings.region_source_attribute, settings.expected_objects_attribute)
     return {
@@ -333,16 +346,26 @@ def schema_changes(labels: dict[str, list[str]], settings: V5CvatSettings) -> di
         "region_attributes_to_add": []
         if settings.region_label not in labels
         else [a for a in region_attributes if a not in labels[settings.region_label]],
+        "guidance_label_to_add": bool(settings.guidance_attributes)
+        and settings.guidance_label not in labels,
+        "guidance_attributes_to_add": []
+        if settings.guidance_label not in labels
+        else [a for a in settings.guidance_attributes if a not in labels[settings.guidance_label]],
     }
 
 
-def schema_is_ready(changes: dict) -> bool:
+def schema_is_ready(changes: dict, require_guidance: bool = True) -> bool:
+    """`require_guidance=False`: the legacy single-image tasks do not use the guidance tag."""
+    if not require_guidance:
+        changes = {**changes, "guidance_label_to_add": False, "guidance_attributes_to_add": []}
     return not (
         changes["missing_bdd_classes"]
         or changes["unexpected_labels"]
         or changes["box_attributes_to_add"]
         or changes["region_label_to_add"]
         or changes["region_attributes_to_add"]
+        or changes.get("guidance_label_to_add")
+        or changes.get("guidance_attributes_to_add")
     )
 
 
@@ -351,15 +374,17 @@ def schema_is_ready(changes: dict) -> bool:
 
 def strip_alce_metadata(xml_text: str, settings: V5CvatSettings) -> str:
     """A "CVAT for images 1.1" annotations.xml without ALCE warnings: no `alce_check_region`
-    box, no alce_* attribute, and neither of them in the label specification."""
+    box, no `alce_guidance` tag, no alce_* attribute, and none of them in the label
+    specification."""
     root = ElementTree.fromstring(xml_text)
     attributes = set(settings.metadata_attributes)
+    labels = settings.metadata_labels
     for parent in root.iter():
         for child in list(parent):
-            region_box = child.tag == "box" and child.get("label") == settings.region_label
+            alce_shape = child.tag in ("box", "tag") and child.get("label") in labels
             alce_value = child.tag == "attribute" and child.get("name") in attributes
-            region_spec = child.tag == "label" and child.findtext("name") == settings.region_label
-            if region_box or alce_value or region_spec:
+            alce_spec = child.tag == "label" and child.findtext("name") in labels
+            if alce_shape or alce_value or alce_spec:
                 parent.remove(child)
     for spec in root.iter("attributes"):
         for attribute in list(spec):
@@ -371,10 +396,11 @@ def strip_alce_metadata(xml_text: str, settings: V5CvatSettings) -> str:
 def contains_alce_metadata(xml_text: str, settings: V5CvatSettings) -> bool:
     root = ElementTree.fromstring(xml_text)
     names = set(settings.metadata_attributes)
+    labels = settings.metadata_labels
     return any(
-        (node.tag == "box" and node.get("label") == settings.region_label)
+        (node.tag in ("box", "tag") and node.get("label") in labels)
         or (node.tag == "attribute" and node.get("name") in names)
-        or (node.tag == "name" and (node.text or "") in names | {settings.region_label})
+        or (node.tag == "name" and (node.text or "") in names | labels)
         for node in root.iter()
     )
 
@@ -597,6 +623,26 @@ class SandboxCvat:
                     attributes=flag_attributes(changes["region_attributes_to_add"]),
                 )
             )
+        text = [
+            models.AttributeRequest(
+                name=name, mutable=False, input_type="text", default_value="", values=[]
+            )
+            for name in settings.guidance_attributes
+        ]
+        if changes.get("guidance_label_to_add"):
+            requests.append(
+                models.PatchedLabelRequest(
+                    name=settings.guidance_label, type="tag", attributes=text
+                )
+            )
+        elif changes.get("guidance_attributes_to_add"):
+            missing = set(changes["guidance_attributes_to_add"])
+            requests.append(
+                models.PatchedLabelRequest(
+                    id=label_ids[settings.guidance_label],
+                    attributes=[spec for spec in text if spec.name in missing],
+                )
+            )
         if requests:
             project.update(models.PatchedProjectWriteRequest(labels=requests))
         return changes
@@ -633,7 +679,7 @@ class SandboxCvat:
         project = self.project()
         self._require_sandbox(project)
         changes = schema_changes(self.label_attributes(project), self.settings)
-        if not schema_is_ready(changes):
+        if not schema_is_ready(changes, require_guidance=False):
             raise RuntimeError("sandbox schema lacks the alce_* metadata: apply it first")
         task = self.find_task(plan.name)
         if task is not None and task.project_id != project.id:

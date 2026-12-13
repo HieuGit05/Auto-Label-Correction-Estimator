@@ -1,0 +1,21 @@
+# ALCE V5 product (batch-first workspace on the locked v5-qc decision). Display and sampling
+# rules only: nothing here changes the locked method, its multipliers or its options.
+version: v5-product-1
+
+batches:
+  directory: v5/p6/batches          # under data/derived
+  maximum_images: 10                # demo scope; the batch code has no structural limit
+  demo_sample:                      # "Lô mẫu BDD": declared before any result was viewed
+    split: final_test
+    size: 10
+    seed: 42                        # numpy default_rng(42).choice over sorted image ids
+
+cases:
+  # Representative images: GT-free, from the predicted v5-qc decision at the primary target.
+  representative:
+    target: "0.05"
+    predicted_workload_quantiles: [0.5, 0.9]   # per decision group, nearest image
+  # Images where the prediction was wrong (Evaluation Mode only, GT-derived, unfiltered).
+  mispredicted:
+    target: "0.05"
+    count: 6    # largest |predicted - realized| weighted error rate, and decision != oracle

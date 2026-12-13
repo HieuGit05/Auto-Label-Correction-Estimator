@@ -114,13 +114,20 @@ def decision_frame(
     pipeline, protocol: dict, calibrated: dict, prediction: dict, image_ids
 ) -> pd.DataFrame:
     """Per image and target: chosen option, decision, predicted workload / weighted residual /
-    weighted error rate, and the best manual option under the same multiplier."""
+    weighted error rate, the best manual option under the same multiplier, and the two locked
+    single options of the target (best fixed option, best manual-only option) for batch plans."""
     menu = protocol_menu(protocol)
     index = pd.Index(image_ids, name="image_id")
-    values, objects = predicted_values(pipeline, menu, calibrated, prediction, index)
+    table = predicted_table(pipeline, index, calibrated, prediction)
+    values = evaluate_menu(table, prediction["kept_regions"], menu, pipeline.parameters)
+    objects = table.manual_weighted_sizes.sum(axis=1)
     manual_positions = np.flatnonzero(menu["family"].to_numpy() == "manual")
     frame = pd.DataFrame(index=index)
     frame["qc__predicted_weighted_objects"] = objects
+    # every predicted error entry left as it is (no review at all)
+    frame["qc__predicted_unreviewed_weighted_errors"] = np.bincount(
+        table.codes, table.weight, len(index)
+    )
     for target in protocol["targets"]:
         objective = values.workload + multiplier_of(protocol, target) * values.residual
         choice = np.argmin(objective, axis=0)
@@ -137,11 +144,105 @@ def decision_frame(
         )
         frame[prefix + "manual_predicted_workload"] = picked(values.workload, manual)
         frame[prefix + "manual_predicted_weighted_residual"] = picked(values.residual, manual)
+        entry = protocol["targets"][target]
+        for name, key in (("fixed", "best_single_option"), ("manual_only", "best_manual_option")):
+            position = entry.get(key)
+            missing = np.full(len(index), np.nan)
+            frame[f"{prefix}{name}_predicted_workload"] = (
+                missing if position is None else values.workload[int(position)]
+            )
+            frame[f"{prefix}{name}_predicted_weighted_residual"] = (
+                missing if position is None else values.residual[int(position)]
+            )
     return frame
 
 
-def payload_block(protocol: dict, row: pd.Series) -> dict:
-    """The additive `quality_constrained` block of one image's API payload."""
+def batch_plan(frame: pd.DataFrame, protocol: dict, target: str) -> dict:
+    """Predicted plan of a batch, pooled as in the protocol: weighted error rate = sum of
+    weighted residual errors / sum of weighted objects (not a mean of per-image rates)."""
+    if target not in protocol["targets"]:
+        raise KeyError(f"target {target} is not locked")
+    prefix = f"qc__{target}__"
+    objects = float(frame["qc__predicted_weighted_objects"].sum())
+
+    def summary(workload_column: str, residual_column: str) -> dict | None:
+        if frame[workload_column].isna().any():
+            return None
+        residual = float(frame[residual_column].sum())
+        return {
+            "total_workload": float(frame[workload_column].sum()),
+            "mean_workload": float(frame[workload_column].mean()),
+            "weighted_error_rate": residual / objects if objects > 0 else 0.0,
+        }
+
+    menu = protocol_menu(protocol)
+    entry = protocol["targets"][target]
+    shares = frame[prefix + "decision"].value_counts()
+    return {
+        "protocol": protocol["version"],
+        "target_weighted_error_rate": float(target),
+        "images": int(len(frame)),
+        "predicted_weighted_objects": objects,
+        "proposed": summary(prefix + "predicted_workload", prefix + "predicted_weighted_residual"),
+        "decision_counts": {str(k): int(v) for k, v in shares.items()},
+        "fixed_option": {
+            "option": _option_record(menu, entry.get("best_single_option")),
+            "predicted": summary(
+                prefix + "fixed_predicted_workload", prefix + "fixed_predicted_weighted_residual"
+            ),
+        },
+        "manual_only": {
+            "option": _option_record(menu, entry.get("best_manual_option")),
+            "predicted": summary(
+                prefix + "manual_only_predicted_workload",
+                prefix + "manual_only_predicted_weighted_residual",
+            ),
+        },
+        "cost_label": "simulated seconds (V5 workflow model, not measured human time)",
+        "note": "Predicted (GT-free). The multiplier was locked so that a large dataset meets the "
+        "target on average; a small batch may land above or below it.",
+    }
+
+
+def frame_from_payload_blocks(blocks: dict[str, dict]) -> pd.DataFrame:
+    """The decision_frame columns `batch_plan` reads, rebuilt from the `quality_constrained`
+    payload blocks of the images of a batch (image id -> block)."""
+    rows = {}
+    for image_id, block in blocks.items():
+        row = {"qc__predicted_weighted_objects": block["predicted_weighted_objects"]}
+        for item in block["targets"]:
+            prefix = f"qc__{item['target_weighted_error_rate']}__"
+            row[prefix + "decision"] = item["decision"]
+            row[prefix + "predicted_workload"] = item["predicted_workload"]
+            row[prefix + "predicted_weighted_residual"] = item["predicted_weighted_residual_errors"]
+            for name in ("fixed", "manual_only"):
+                row[f"{prefix}{name}_predicted_workload"] = item[f"{name}_predicted_workload"]
+                row[f"{prefix}{name}_predicted_weighted_residual"] = item[
+                    f"{name}_predicted_weighted_residual_errors"
+                ]
+        rows[image_id] = row
+    frame = pd.DataFrame.from_dict(rows, orient="index")
+    frame.index.name = "image_id"
+    return frame
+
+
+def _rounded(value) -> float | None:
+    if value is None or not np.isfinite(float(value)):
+        return None
+    return round(float(value), 6)
+
+
+def _option_record(menu: pd.DataFrame, position) -> dict | None:
+    if position is None:
+        return None
+    row = menu.iloc[int(position)]
+    return {k: (v.item() if hasattr(v, "item") else v) for k, v in row.items()}
+
+
+def payload_block(protocol: dict, row: pd.Series, ranked_region_keys: list[int] = ()) -> dict:
+    """The `quality_constrained` block of one image's API payload. `ranked_region_keys`: the
+    image's kept regions by decreasing expected objects (the order `coverage` uses), so the
+    regions an option checks are its first `regions` keys."""
     items = []
     for target in protocol["targets"]:
         prefix = f"qc__{target}__"
@@ -166,11 +267,23 @@ def payload_block(protocol: dict, row: pd.Series) -> dict:
                 "predicted_weighted_error_rate": round(
                     float(row[prefix + "predicted_weighted_error_rate"]), 6
                 ),
-                "manual_predicted_workload": round(manual, 6),
-                "manual_predicted_weighted_residual_errors": round(
+                "region_keys_to_check": [
+                    int(key) for key in list(ranked_region_keys)[: int(row[prefix + "regions"])]
+                ],
+                "manual_option_predicted_workload": round(manual, 6),
+                "manual_option_predicted_weighted_residual_errors": round(
                     float(row[prefix + "manual_predicted_weighted_residual"]), 6
                 ),
-                "predicted_saving_vs_manual": round(manual - workload, 6),
+                **{
+                    f"{name}_predicted_{quantity}": _rounded(
+                        row.get(f"{prefix}{name}_predicted_{column}")
+                    )
+                    for name in ("fixed", "manual_only")
+                    for quantity, column in (
+                        ("workload", "workload"),
+                        ("weighted_residual_errors", "weighted_residual"),
+                    )
+                },
             }
         )
     return {
@@ -180,9 +293,13 @@ def payload_block(protocol: dict, row: pd.Series) -> dict:
         "primary_target_weighted_error_rate": float(protocol["primary_target"]),
         "cost_label": "simulated seconds (V5 workflow model, not measured human time)",
         "predicted_weighted_objects": round(float(row["qc__predicted_weighted_objects"]), 6),
+        "predicted_unreviewed_weighted_errors": _rounded(
+            row.get("qc__predicted_unreviewed_weighted_errors")
+        ),
         "targets": items,
         "note": "The quality target holds for a dataset on average, not for each image. The "
-        "manual values are the best manual option at the same price of a residual error.",
+        "manual option is the best manual option at the same price of a residual error; it "
+        "does not reach the same quality, so no per-image saving is stated.",
     }
 
 
