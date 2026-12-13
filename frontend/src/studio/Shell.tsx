@@ -27,16 +27,30 @@ function CvatState() {
   </span>
 }
 
+/** Light/dark switch; the choice is stored by the studio context. */
+function ThemeToggle() {
+  const { theme, setTheme } = useStudio()
+  const label = theme === 'dark' ? 'Chuyển sang giao diện sáng' : 'Chuyển sang giao diện tối'
+  return <button type="button" className="ri" onClick={() => setTheme(theme === 'dark' ? 'light' : 'dark')} aria-label={label} title={label}>
+    {theme === 'dark'
+      ? <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" aria-hidden="true"><circle cx="12" cy="12" r="4" /><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4" /></svg>
+      : <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M20 14.5A8 8 0 1 1 9.5 4a6.5 6.5 0 0 0 10.5 10.5Z" /></svg>}
+    {theme === 'dark' ? 'Sáng' : 'Tối'}
+  </button>
+}
+
 export function StudioShell() {
   const { online, retry } = useStudio()
   const { pathname } = useLocation()
   return <div className="app">
     <nav className="rail" aria-label="Điều hướng chính">
       <Link to="/" aria-label="ALCE" style={{ display: 'flex', padding: '6px 0 14px' }}>
-        <svg width="22" height="22" viewBox="0 0 20 20" fill="none" aria-hidden="true"><path d="M2 7V2h5M13 2h5v5M18 13v5h-5M7 18H2v-5" stroke="#eceef1" strokeWidth="2" /><circle cx="12.5" cy="7.5" r="2.5" fill="#49d3f2" /></svg>
+        <svg width="22" height="22" viewBox="0 0 20 20" fill="none" aria-hidden="true"><path d="M2 7V2h5M13 2h5v5M18 13v5h-5M7 18H2v-5" stroke="var(--t1)" strokeWidth="2" /><circle cx="12.5" cy="7.5" r="2.5" fill="#49d3f2" /></svg>
       </Link>
       {items.map(item => <Link key={item.to} className="ri" to={item.to} aria-current={item.match(pathname) ? 'page' : undefined}>{item.icon}{item.label}</Link>)}
       <div style={{ flex: 1 }} />
+      <ThemeToggle />
+      <div style={{ height: 8 }} />
       <CvatState />
     </nav>
     <div style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column' }}>

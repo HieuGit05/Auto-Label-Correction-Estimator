@@ -3,7 +3,7 @@ import { useState, type ReactNode } from 'react'
 import { fixed } from './format'
 import { TARGETS, type Decision, type Target } from './types'
 
-export const DECISION_COLOR: Record<Decision, string> = { quick_review: '#3fbfa8', correction: '#e0a752', manual_annotation: '#a48bff' }
+export const DECISION_COLOR: Record<Decision, string> = { quick_review: 'var(--quick)', correction: 'var(--corr)', manual_annotation: 'var(--man)' }
 export const DECISION_ORDER: Decision[] = ['quick_review', 'correction', 'manual_annotation']
 export const targetLabel = (target: string | number) => `≤ ${fixed(Number(target) * 100, 0)}%`
 export const sameTarget = (value: number, target: string) => Math.abs(value - Number(target)) < 1e-9
@@ -45,7 +45,7 @@ export function DropZone({ label, title, hint, children, side, onFiles, disabled
     onDrop={event => { event.preventDefault(); setOver(false); if (!disabled) onFiles(imageFiles(event.dataTransfer.files)) }}>
     {corners.map((style, index) => <span key={index} className="cn" style={style} />)}
     <span style={{ flex: 'none', display: 'flex', alignItems: 'center', justifyContent: 'center', width: 56, height: 56, borderRadius: 12, background: 'var(--raised)' }}>
-      <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#86a8ff" strokeWidth="1.8" strokeLinecap="round" aria-hidden="true"><path d="M12 16V4M7 9l5-5 5 5M4 16v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2" /></svg>
+      <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="var(--acc)" strokeWidth="1.8" strokeLinecap="round" aria-hidden="true"><path d="M12 16V4M7 9l5-5 5 5M4 16v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2" /></svg>
     </span>
     <div style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', gap: 14 }}>
       <div style={{ display: 'flex', flexDirection: 'column', gap: 2 }}><h2 className="t-h">{title}</h2><span className="t-c">{hint}</span></div>

@@ -5,15 +5,39 @@
   --t1: #eceef1; --t2: #b3b7bf; --t3: #8f949d; --acc: #86a8ff;
   --quick: #3fbfa8; --corr: #e0a752; --man: #a48bff;
   --miss: #49d3f2; --extra: #ff6b7a; --resize: #f4d35e; --relabel: #ff8ad8; --ok: #78dcb4; --warn: #ffb547;
+  --neg: #ff6b7a; --muted: #5c6068; --muted2: #7d828c; --muted3: #4a4d55; --fixed: #6b6f78; --ring: #3a3e46;
+  --stage: #0a0b0c; --stage-line: #1a1b1e; --base: #0c0d0f; --drop: #18191d; --on-acc: #0d1220;
+  --acc-text: #aec4ff; --acc-soft: rgba(134, 168, 255, 0.16); --acc-faint: rgba(134, 168, 255, 0.07);
+  --tip: #26282d; --card: rgba(29, 31, 35, 0.96); --shadow: rgba(0, 0, 0, 0.45); --faint: rgba(255, 255, 255, 0.025);
+  --skel1: #15161a; --skel2: #1c1e22;
+  color-scheme: dark;
   min-height: 100vh; display: flex;
   background: var(--bg); color: var(--t1);
   font-family: 'Be Vietnam Pro', system-ui, sans-serif; font-size: 14px; line-height: 20px;
   font-variant-numeric: tabular-nums; -webkit-font-smoothing: antialiased;
 }
+/* Light theme. Not part of the approved dark-only handoff: derived from the dark tokens at the team
+   lead's request, with decision and status colours darkened for contrast on white surfaces.
+   Overlays drawn on photos keep their fixed colours in both themes. */
+:root[data-theme="light"] .app {
+  --bg: #f5f6f8; --panel: #ffffff; --raised: #eef0f4; --hover: #e7eaef; --line: #e2e5ea; --line2: #cfd4dc;
+  --t1: #15171b; --t2: #474c55; --t3: #676d77; --acc: #3b62d9;
+  --quick: #138a76; --corr: #b5730f; --man: #6e4fe0; --ok: #1b8a5a; --warn: #b26a00;
+  --neg: #d0364c; --muted: #b9bec7; --muted2: #8e949e; --muted3: #c5cad2; --fixed: #9aa0aa; --ring: #bfc6d2;
+  --stage: #e3e6eb; --stage-line: #d6dae0; --base: #e6e9ee; --drop: #f0f2f5; --on-acc: #ffffff;
+  --acc-text: #2f55c9; --acc-soft: rgba(59, 98, 217, 0.12); --acc-faint: rgba(59, 98, 217, 0.07);
+  --tip: #ffffff; --card: rgba(255, 255, 255, 0.97); --shadow: rgba(16, 24, 40, 0.14); --faint: rgba(0, 0, 0, 0.035);
+  --skel1: #eceef2; --skel2: #f7f8fa;
+  color-scheme: light;
+}
+
+:root[data-theme="light"] .app .seg button[aria-pressed="true"] { background: var(--panel); box-shadow: 0 1px 2px rgba(16, 24, 40, 0.12), inset 0 0 0 1px var(--line2); }
+:root[data-theme="light"] .app .lay[aria-pressed="true"] { background: var(--panel); box-shadow: inset 0 0 0 1px var(--line2); }
+
 .app a { color: inherit; text-decoration: none; }
 .app button { font-family: inherit; color: inherit; cursor: pointer; background: none; border: 0; padding: 0; }
 .app button:disabled { cursor: default; opacity: 1; }
-.app :focus-visible { outline: 2px solid #86a8ff; outline-offset: 2px; }
+.app :focus-visible { outline: 2px solid var(--acc); outline-offset: 2px; }
 .app strong, .app b { font-weight: 600; }
 .app h1, .app h2, .app p { margin: 0; }
 .app h2 { font-weight: 600; }
@@ -33,12 +57,12 @@
 .ri:hover { background: var(--hover); color: var(--t1); }
 .ri[aria-current="page"] { background: var(--raised); color: var(--t1); }
 
-.seg { display: inline-flex; gap: 2px; padding: 2px; border-radius: 8px; background: #0c0d0f; border: 1px solid var(--line); }
+.seg { display: inline-flex; gap: 2px; padding: 2px; border-radius: 8px; background: var(--base); border: 1px solid var(--line); }
 .app .seg button { height: 28px; padding: 0 12px; border-radius: 6px; font-size: 13px; font-weight: 500; color: var(--t2); white-space: nowrap; transition: background .15s, color .15s; }
 .app .seg button[aria-pressed="true"] { background: var(--hover); color: var(--t1); }
 .app .btn { display: inline-flex; align-items: center; gap: 8px; height: 36px; padding: 0 14px; border-radius: 8px; font-size: 14px; font-weight: 500;
   white-space: nowrap; transition: filter .15s, background .15s; }
-.app .btn-p { background: var(--acc); color: #0d1220; }
+.app .btn-p { background: var(--acc); color: var(--on-acc); }
 .app .btn-p:hover:not(:disabled) { filter: brightness(1.08); }
 .app .btn-s { background: var(--raised); border: 1px solid var(--line2); color: var(--t1); }
 .app .btn-s:hover:not(:disabled) { background: var(--hover); }
@@ -55,14 +79,14 @@
 
 /* Drop zone (Lô ảnh, Phân tích ảnh) */
 .drop { position: relative; display: flex; align-items: center; gap: 32px; padding: 32px 36px; border-radius: 12px; background: var(--panel); transition: background .2s; }
-.drop:hover, .drop.is-over { background: #18191d; }
-.cn { position: absolute; width: 18px; height: 18px; border-color: #5c6068; border-style: solid; transition: border-color .2s; }
-.drop:hover .cn, .drop.is-over .cn { border-color: #86a8ff; }
+.drop:hover, .drop.is-over { background: var(--drop); }
+.cn { position: absolute; width: 18px; height: 18px; border-color: var(--muted); border-style: solid; transition: border-color .2s; }
+.drop:hover .cn, .drop.is-over .cn { border-color: var(--acc); }
 .row { display: grid; grid-template-columns: minmax(0, 1fr) 56px 100px 140px 250px; align-items: center; gap: 24px; height: 64px; padding: 0 16px;
   border-radius: 8px; transition: background .15s; }
 a.row:hover { background: var(--panel); }
 .pick img, .tile img { transition: outline-color .15s, opacity .15s; outline: 2px solid transparent; outline-offset: -2px; }
-.pick:hover img, .tile:hover img { outline-color: #86a8ff; }
+.pick:hover img, .tile:hover img { outline-color: var(--acc); }
 .tile { display: flex; flex-direction: column; gap: 10px; }
 
 /* Workspace */
@@ -94,7 +118,7 @@ a.row:hover { background: var(--panel); }
 .overlay { position: absolute; inset: 0; overflow: visible; }
 .shape { cursor: pointer; pointer-events: all; }
 .shape rect { fill: transparent; transition: opacity .15s; }
-.scan { position: absolute; inset: 16px; border-radius: 3px; background: linear-gradient(100deg, #15161a 20%, #1c1e22 50%, #15161a 80%); background-size: 200% 100%; animation: scan 1.4s linear infinite; }
+.scan { position: absolute; inset: 16px; border-radius: 3px; background: linear-gradient(100deg, var(--skel1) 20%, var(--skel2) 50%, var(--skel1) 80%); background-size: 200% 100%; animation: scan 1.4s linear infinite; }
 @keyframes scan { to { background-position: -200% 0; } }
 
 /* Research */
@@ -113,19 +137,19 @@ a.row:hover { background: var(--panel); }
 .tbl th { height: 36px; padding: 0 12px; font-size: 12px; font-weight: 500; color: var(--t2); text-align: right; white-space: nowrap; border-bottom: 1px solid var(--line2); }
 .tbl th:first-child, .tbl td:first-child { text-align: left; padding-left: 12px; }
 .tbl td { height: 46px; padding: 0 12px; text-align: right; white-space: nowrap; border-bottom: 1px solid var(--line); }
-.tbl tr.hl td { background: rgba(134, 168, 255, 0.07); }
-.tbl tr.hl td:first-child { box-shadow: inset 2px 0 0 #86a8ff; }
-.tip { position: absolute; z-index: 5; width: 196px; padding: 10px 12px; border-radius: 8px; background: #26282d; border: 1px solid var(--line2);
-  box-shadow: 0 8px 24px rgba(0, 0, 0, .4); display: flex; flex-direction: column; gap: 4px; pointer-events: none; text-align: left; box-sizing: border-box; }
+.tbl tr.hl td { background: var(--acc-faint); }
+.tbl tr.hl td:first-child { box-shadow: inset 2px 0 0 var(--acc); }
+.tip { position: absolute; z-index: 5; width: 196px; padding: 10px 12px; border-radius: 8px; background: var(--tip); border: 1px solid var(--line2);
+  box-shadow: 0 8px 24px var(--shadow); display: flex; flex-direction: column; gap: 4px; pointer-events: none; text-align: left; box-sizing: border-box; }
 .tip span { font-size: 13px; line-height: 18px; white-space: nowrap; }
 .col { position: relative; width: 46px; height: 100%; transition: opacity .15s; }
 .col > .bar { position: absolute; left: 0; right: 0; bottom: 0; }
 .col > .cv { position: absolute; left: 50%; transform: translateX(-50%); white-space: nowrap; }
 .grp { flex: 1; display: flex; justify-content: center; align-items: flex-end; gap: 8px; height: 100%; border-radius: 8px; cursor: pointer; transition: background .15s; }
-.grp:hover { background: rgba(255, 255, 255, 0.025); }
+.grp:hover { background: var(--faint); }
 
 /* Feedback states (loading, errors) in the same visual language */
-.skel { border-radius: 8px; background: linear-gradient(100deg, #15161a 20%, #1c1e22 50%, #15161a 80%); background-size: 200% 100%; animation: scan 1.4s linear infinite; }
+.skel { border-radius: 8px; background: linear-gradient(100deg, var(--skel1) 20%, var(--skel2) 50%, var(--skel1) 80%); background-size: 200% 100%; animation: scan 1.4s linear infinite; }
 .problem { display: flex; align-items: center; gap: 12px; padding: 14px 16px; border-radius: 10px; background: var(--panel); border: 1px solid var(--line2); font-size: 14px; }
 .problem > i { width: 8px; height: 8px; border-radius: 50%; background: var(--warn); flex: none; }
 .spin { animation: spin 1s linear infinite; }

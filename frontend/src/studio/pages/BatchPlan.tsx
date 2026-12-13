@@ -58,13 +58,13 @@ function Summary({ view }: { view: BatchView }) {
   const met = rate <= target + 1e-9
   const total = plan.proposed?.total_workload ?? NaN
   const mix = DECISION_ORDER.map(decision => ({ decision, count: plan.decision_counts[decision] ?? 0 }))
-  const statusColor = met ? '#78dcb4' : '#ffb547'
+  const statusColor = met ? 'var(--ok)' : 'var(--warn)'
   return <section aria-label="Kết quả" style={{ display: 'grid', gridTemplateColumns: 'minmax(0,1.2fr) minmax(0,1fr) minmax(0,1fr)', gap: 48, paddingBottom: 32, borderBottom: '1px solid var(--line)' }}>
     <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
       <span className="t-c">Lỗi nhãn</span>
       <span className="nw" style={{ display: 'flex', alignItems: 'baseline', gap: 12 }}>
         <span className="t-m2" style={{ color: 'var(--t2)' }}>{fixed(plan.unreviewed_weighted_error_rate * 100)}%</span>
-        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#8f949d" strokeWidth="2" aria-label="giảm còn" style={{ alignSelf: 'center' }}><path d="M5 12h14M13 6l6 6-6 6" /></svg>
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="var(--t3)" strokeWidth="2" aria-label="giảm còn" style={{ alignSelf: 'center' }}><path d="M5 12h14M13 6l6 6-6 6" /></svg>
         <span className="t-m1">{fixed(rate * 100)}%</span>
       </span>
       <span className="nw" style={{ display: 'inline-flex', alignItems: 'center', gap: 8, fontSize: 14, color: statusColor }}>
@@ -89,17 +89,18 @@ function Summary({ view }: { view: BatchView }) {
 }
 
 function Comparison({ view }: { view: BatchView }) {
+  const { theme } = useStudio()
   const { plan } = view
   const target = plan.target_weighted_error_rate
   const alce = plan.proposed?.total_workload ?? 0
   const rows = [
-    { name: 'Một phương án cho mọi ảnh', color: '#6b6f78', summary: plan.fixed_option.predicted },
-    { name: 'Gán từ đầu toàn bộ', color: '#a48bff', summary: plan.manual_only.predicted },
+    { name: 'Một phương án cho mọi ảnh', color: 'var(--fixed)', summary: plan.fixed_option.predicted },
+    { name: 'Gán từ đầu toàn bộ', color: 'var(--man)', summary: plan.manual_only.predicted },
   ]
   const top = scaleTop([alce, ...rows.map(row => row.summary?.total_workload ?? 0)])
   const digits = target <= 0.02 ? 2 : 1
   return <section aria-labelledby="cmp" style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
-    <div style={{ display: 'flex', alignItems: 'baseline', gap: 16 }}><h2 id="cmp" className="t-h">So với cách xử lý khác</h2><span className="t-c nw" style={{ marginLeft: 'auto' }}>vạch trắng: ALCE</span></div>
+    <div style={{ display: 'flex', alignItems: 'baseline', gap: 16 }}><h2 id="cmp" className="t-h">So với cách xử lý khác</h2><span className="t-c nw" style={{ marginLeft: 'auto' }}>{theme === 'dark' ? 'vạch trắng' : 'vạch đậm'}: ALCE</span></div>
     <div className="t-c" style={{ display: 'grid', gridTemplateColumns: GRID, gap: 24 }}><span /><span /><span style={{ textAlign: 'right' }}>Công sức</span><span style={{ textAlign: 'right' }}>Lỗi còn lại</span></div>
     {rows.map(row => {
       const summary = row.summary
@@ -107,7 +108,7 @@ function Comparison({ view }: { view: BatchView }) {
         <span className="nw" style={{ display: 'flex', alignItems: 'center', gap: 10, fontSize: 14, fontWeight: 500 }}><Mark color={row.color} />{row.name}</span>
         <div style={{ position: 'relative', height: 10 }} role="img" aria-label={`${row.name}: ${secondsValue(summary?.total_workload)} s, ALCE ${secondsValue(alce)} s`}>
           <div className="bar" style={{ position: 'absolute', left: 0, top: 0, height: 10, borderRadius: '0 3px 3px 0', background: row.color, opacity: 0.85, width: `${Math.min(100, (summary?.total_workload ?? 0) / top * 100)}%` }} />
-          <div style={{ position: 'absolute', top: -5, bottom: -5, width: 2, borderRadius: 1, background: '#eceef1', left: `${alce / top * 100}%`, transition: 'left .25s ease' }} />
+          <div style={{ position: 'absolute', top: -5, bottom: -5, width: 2, borderRadius: 1, background: 'var(--t1)', left: `${alce / top * 100}%`, transition: 'left .25s ease' }} />
         </div>
         {summary ? <>
           <span className="nw" style={{ textAlign: 'right', fontSize: 16, fontWeight: 600 }}>{fixed(summary.total_workload, 0)} s<span style={{ marginLeft: 8, fontSize: 13, fontWeight: 500, color: 'var(--t2)' }}>{signed(summary.total_workload - alce, 0)} s</span></span>

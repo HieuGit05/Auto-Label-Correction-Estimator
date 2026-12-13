@@ -17,7 +17,7 @@ const KIND_NAME: Record<Kind, string> = { add: 'Thiếu đối tượng', resize
 const KINDS: Kind[] = ['add', 'resize', 'delete', 'relabel']
 const LEVEL_NAME: Record<string, string> = { low: 'thấp', medium: 'trung bình', high: 'cao' }
 // Ground-truth comparison (evaluation mode only): colour and name of the true error of each AI box.
-const TRUTH_COLOR: Record<string, string> = { correct: '#78dcb4', delete: '#ff6b7a', duplicate: '#ff6b7a', resize: '#f4d35e', relabel: '#ff8ad8', resize_and_relabel: '#ff8ad8' }
+const TRUTH_COLOR: Record<string, string> = { correct: 'var(--ok)', delete: '#ff6b7a', duplicate: '#ff6b7a', resize: '#f4d35e', relabel: '#ff8ad8', resize_and_relabel: '#ff8ad8' }
 const TRUTH_NAME: Record<string, string> = { correct: 'đúng', delete: 'box thừa', duplicate: 'box trùng', resize: 'lệch khung', relabel: 'sai lớp', resize_and_relabel: 'lệch khung, sai lớp' }
 const number = new Intl.NumberFormat('vi-VN', { maximumFractionDigits: 4 })
 
@@ -56,17 +56,17 @@ function OptionsPlot({ analysis, choice, target }: { analysis: Analysis; choice:
       {yTicks.map(value => <div key={value}><div style={{ position: 'absolute', left: 0, right: 0, height: 1, background: 'var(--line)', top: `${100 - value / yMax * 100}%` }} />
         <span className="nw" style={{ position: 'absolute', left: -40, width: 34, textAlign: 'right', fontSize: 12, color: 'var(--t2)', transform: 'translateY(-50%)', top: `${100 - value / yMax * 100}%` }}>{fixed(value, 0)} s</span></div>)}
       {xTicks.map(value => <span key={value} className="nw" style={{ position: 'absolute', bottom: -22, fontSize: 12, color: 'var(--t2)', transform: 'translateX(-50%)', left: `${value / xMax * 100}%` }}>{fixed(value, 0)}%</span>)}
-      <div style={{ position: 'absolute', top: 0, bottom: 0, width: 1, background: '#5c6068', left: `${Number(target) * 100 / xMax * 100}%` }} />
+      <div style={{ position: 'absolute', top: 0, bottom: 0, width: 1, background: 'var(--muted)', left: `${Number(target) * 100 / xMax * 100}%` }} />
       {assisted.filter(point => inside(point.predicted_workload, point.predicted_weighted_error_rate)).map(point => <span key={'a' + point.option} title={`${fixed(point.predicted_workload, 0)} s, còn ${fixed(point.predicted_weighted_error_rate * 100)}%`}
-        style={{ position: 'absolute', borderRadius: '50%', transform: 'translate(-50%,-50%)', width: 6, height: 6, background: '#e0a752', opacity: 0.8, ...position(point.predicted_workload, point.predicted_weighted_error_rate) }} />)}
+        style={{ position: 'absolute', borderRadius: '50%', transform: 'translate(-50%,-50%)', width: 6, height: 6, background: 'var(--corr)', opacity: 0.8, ...position(point.predicted_workload, point.predicted_weighted_error_rate) }} />)}
       {manual.filter(point => inside(point.predicted_workload, point.predicted_weighted_error_rate)).map(point => <span key={'m' + point.option} title={`${fixed(point.predicted_workload, 0)} s, còn ${fixed(point.predicted_weighted_error_rate * 100)}%`}
-        style={{ position: 'absolute', borderRadius: '50%', transform: 'translate(-50%,-50%)', width: 7, height: 7, background: '#a48bff', ...position(point.predicted_workload, point.predicted_weighted_error_rate) }} />)}
-      <span title="Đề xuất" style={{ position: 'absolute', borderRadius: '50%', transform: 'translate(-50%,-50%)', width: 12, height: 12, border: '2px solid #eceef1', boxSizing: 'border-box', ...position(choice.predicted_workload, choice.predicted_weighted_error_rate) }} />
+        style={{ position: 'absolute', borderRadius: '50%', transform: 'translate(-50%,-50%)', width: 7, height: 7, background: 'var(--man)', ...position(point.predicted_workload, point.predicted_weighted_error_rate) }} />)}
+      <span title="Đề xuất" style={{ position: 'absolute', borderRadius: '50%', transform: 'translate(-50%,-50%)', width: 12, height: 12, border: '2px solid var(--t1)', boxSizing: 'border-box', ...position(choice.predicted_workload, choice.predicted_weighted_error_rate) }} />
     </div>
     <div style={{ display: 'flex', gap: 14 }} className="t-c">
       <span className="nw" style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}><span style={{ width: 7, height: 7, borderRadius: '50%', background: 'var(--corr)' }} />Dùng nhãn AI</span>
       <span className="nw" style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}><span style={{ width: 7, height: 7, borderRadius: '50%', background: 'var(--man)' }} />Gán từ đầu</span>
-      <span className="nw" style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}><span style={{ width: 9, height: 9, borderRadius: '50%', border: '2px solid #eceef1', boxSizing: 'border-box' }} />Đề xuất</span>
+      <span className="nw" style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}><span style={{ width: 9, height: 9, borderRadius: '50%', border: '2px solid var(--t1)', boxSizing: 'border-box' }} />Đề xuất</span>
     </div>
   </div>
 }
@@ -89,7 +89,7 @@ function Studio({ imageId }: { imageId: string }) {
   const analysis = query.data
   const maxSeverity = useMemo(() => Math.max(1e-9, ...(analysis?.boxes ?? []).map(box => box.expected_severity ?? 0)), [analysis])
 
-  if (query.isPending) return <div style={{ height: '100vh', minHeight: 640, display: 'flex' }}><div style={{ flex: 1, background: '#0a0b0c', position: 'relative' }}><div className="scan" /></div><div style={{ flex: '0 0 380px', borderLeft: '1px solid var(--line)', padding: 20 }}><Skeleton height={240} /></div></div>
+  if (query.isPending) return <div style={{ height: '100vh', minHeight: 640, display: 'flex' }}><div style={{ flex: 1, background: 'var(--stage)', position: 'relative' }}><div className="scan" /></div><div style={{ flex: '0 0 380px', borderLeft: '1px solid var(--line)', padding: 20 }}><Skeleton height={240} /></div></div>
   if (query.error || !analysis) return <main style={{ padding: '40px 48px' }}><Problem title="Không tải được ảnh" message={query.error?.message} retry={() => void query.refetch()} /></main>
   const block = analysis.quality_constrained
   const choice = block?.targets.find(item => sameTarget(item.target_weighted_error_rate, target))
@@ -111,7 +111,7 @@ function Studio({ imageId }: { imageId: string }) {
   // ---------- overlays ----------
   const boxStyle = (box: BoxEstimate) => {
     let color = KIND_COLOR[dominant(box)], alpha = 0.3 + 0.7 * Math.sqrt((box.expected_severity ?? 0) / maxSeverity), weight = alpha > 0.7 ? 2 : 1.5
-    if (truthOn) { const trueKind = truthKind(box) ?? 'correct'; color = TRUTH_COLOR[trueKind] ?? '#eceef1'; alpha = trueKind === 'correct' ? 0.5 : 1; weight = 2 }
+    if (truthOn) { const trueKind = truthKind(box) ?? 'correct'; color = TRUTH_COLOR[trueKind] ?? '#ffffff'; alpha = trueKind === 'correct' ? 0.5 : 1; weight = 2 }
     if (kind === 'add') alpha = 0.1
     else if (kind) { alpha = 0.1 + 0.9 * Math.min(1, percentOf(events(box)[kind]) / 50); color = KIND_COLOR[kind] }
     return { color, alpha, weight }
@@ -172,8 +172,8 @@ function Studio({ imageId }: { imageId: string }) {
   const other = alternative ?? (isManual ? undefined : fallbackManual)
   const ai = isManual ? other : choice, redraw = isManual ? choice : other
   const columns = [
-    { title: 'Dùng nhãn AI', point: ai, chosen: !isManual, color: '#e0a752' },
-    { title: 'Gán từ đầu', point: redraw, chosen: isManual, color: '#a48bff' },
+    { title: 'Dùng nhãn AI', point: ai, chosen: !isManual, color: 'var(--corr)' },
+    { title: 'Gán từ đầu', point: redraw, chosen: isManual, color: 'var(--man)' },
   ]
   const widest = Math.max(ai?.predicted_workload ?? 0, redraw?.predicted_workload ?? 0) || 1
   let verdict = ''
@@ -209,7 +209,7 @@ function Studio({ imageId }: { imageId: string }) {
     <header style={{ flex: '0 0 52px', display: 'flex', alignItems: 'center', gap: 12, padding: '0 16px', borderBottom: '1px solid var(--line)' }}>
       {batchId ? <Link to={`/batch/${batchId}`} className="nw" style={{ fontSize: 14, color: 'var(--t2)' }}>{batch.data?.batch.name ?? 'Lô ảnh'}</Link>
         : <Link to="/image" className="nw" style={{ fontSize: 14, color: 'var(--t2)' }}>Phân tích ảnh</Link>}
-      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#5c6068" strokeWidth="2" aria-hidden="true"><path d="m9 18 6-6-6-6" /></svg>
+      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="var(--muted)" strokeWidth="2" aria-hidden="true"><path d="m9 18 6-6-6-6" /></svg>
       <span className="nw" title={analysis.image_id} style={{ fontSize: 14, fontWeight: 500 }}>{batchId && index >= 0 ? `Ảnh ${index + 1}/${images.length}` : `Ảnh ${analysis.image_id}`}</span>
       {batchId && <div style={{ display: 'flex', gap: 2, marginLeft: 4 }}>
         <NavButton to={previous} label="Ảnh trước" path="m15 18-6-6 6-6" />
@@ -220,15 +220,15 @@ function Studio({ imageId }: { imageId: string }) {
       <TargetSeg value={target} onChange={setTarget} label="Mục tiêu lỗi của lô" />
       <button type="button" onClick={toggleTruth} disabled={!hasTruth} aria-pressed={truthOn} title={hasTruth ? 'So với nhãn chuẩn, chỉ để đánh giá' : 'Ảnh này không có nhãn chuẩn'} className="nw"
         style={{ display: 'inline-flex', alignItems: 'center', gap: 8, height: 32, padding: '0 10px', borderRadius: 8, fontSize: 13, fontWeight: 500, color: hasTruth ? 'var(--t1)' : 'var(--t3)' }}>
-        <span style={{ position: 'relative', width: 26, height: 16, borderRadius: 8, background: evaluation ? '#86a8ff' : '#33363c' }}>
-          <span style={{ position: 'absolute', top: 2, width: 12, height: 12, borderRadius: '50%', background: '#eceef1', transition: 'left .15s', left: evaluation ? 12 : 2 }} />
+        <span style={{ position: 'relative', width: 26, height: 16, borderRadius: 8, background: evaluation ? 'var(--acc)' : 'var(--line2)' }}>
+          <span style={{ position: 'absolute', top: 2, width: 12, height: 12, borderRadius: '50%', background: '#ffffff', transition: 'left .15s', left: evaluation ? 12 : 2 }} />
         </span>Nhãn chuẩn
       </button>
     </header>
 
     <div style={{ flex: 1, minHeight: 0, display: 'flex' }}>
-      <section aria-label="Ảnh" style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', background: '#0a0b0c' }}>
-        <div style={{ flex: '0 0 44px', display: 'flex', alignItems: 'center', gap: 2, padding: '0 10px', borderBottom: '1px solid #1a1b1e' }}>
+      <section aria-label="Ảnh" style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', background: 'var(--stage)' }}>
+        <div style={{ flex: '0 0 44px', display: 'flex', alignItems: 'center', gap: 2, padding: '0 10px', borderBottom: '1px solid var(--stage-line)' }}>
           <LayerButton on={layers.boxes} label="Box nhãn AI" swatch="2px solid #f4d35e" radius={2} toggle={() => setLayers(value => ({ ...value, boxes: !value.boxes }))} />
           <LayerButton on={layers.regions} label="Vùng nghi thiếu" swatch="1.5px dashed #49d3f2" radius={2} toggle={() => setLayers(value => ({ ...value, regions: !value.regions }))} />
           {kind && <button type="button" onClick={() => setKind(null)} className="nw" style={{ display: 'inline-flex', alignItems: 'center', gap: 8, height: 28, marginLeft: 8, padding: '0 8px 0 10px', borderRadius: 14, background: 'var(--raised)', fontSize: 13 }}>
@@ -242,16 +242,16 @@ function Studio({ imageId }: { imageId: string }) {
           <button type="button" className="ib" onClick={() => viewer.current?.fit()} aria-label="Vừa khung" title="Vừa khung"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true"><rect x="5" y="7" width="14" height="10" rx="1" /><path d="M3 4h4M17 4h4M3 20h4M17 20h4" /></svg></button>
           <button type="button" className="ib" onClick={() => setFocus(value => !value)} aria-pressed={focus} aria-label="Toàn màn hình" title="Toàn màn hình (phím F)"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true"><path d={focus ? 'M9 4v5H4M15 4v5h5M15 20v-5h5M9 20v-5H4' : 'M4 9V4h5M15 4h5v5M20 15v5h-5M9 20H4v-5'} /></svg></button>
         </div>
-        {analysis.input_note && <p className="t-c" style={{ padding: '8px 16px', color: 'var(--warn)', borderBottom: '1px solid #1a1b1e' }}>{analysis.input_note}</p>}
+        {analysis.input_note && <p className="t-c" style={{ padding: '8px 16px', color: 'var(--warn)', borderBottom: '1px solid var(--stage-line)' }}>{analysis.input_note}</p>}
         <WorkspaceViewer ref={viewer} imageUrl={api.imageUrl(analysis.image_id)} width={analysis.image.width} height={analysis.image.height} label={`Ảnh ${analysis.image_id}`}
           overlay={overlay} onScale={setScale} onBackground={() => setSelected(null)}
           onKey={key => { if (key === 'Escape') { setSelected(null); return true } if (key === 'f' || key === 'F') { setFocus(value => !value); return true } return false }}>
           {card}
         </WorkspaceViewer>
-        {!focus && batchId && images.length > 0 && <nav aria-label="Ảnh trong lô" style={{ flex: '0 0 auto', display: 'flex', alignItems: 'center', gap: 6, padding: '8px 12px', borderTop: '1px solid #1a1b1e', overflowX: 'auto' }}>
+        {!focus && batchId && images.length > 0 && <nav aria-label="Ảnh trong lô" style={{ flex: '0 0 auto', display: 'flex', alignItems: 'center', gap: 6, padding: '8px 12px', borderTop: '1px solid var(--stage-line)', overflowX: 'auto' }}>
           {images.map((image, position) => <Link key={image.image_id} className="film" to={`/image/${image.image_id}?batch=${batchId}${evaluation ? '&evaluation=1' : ''}`} aria-label={`Ảnh ${position + 1}`}
             aria-current={position === index ? 'true' : undefined} style={{ flex: 'none', display: 'flex', flexDirection: 'column', gap: 4 }}>
-            <img src={api.imageUrl(image.image_id)} alt="" loading="lazy" style={{ width: 88, height: 50, objectFit: 'cover', borderRadius: 4, display: 'block', ...(position === index ? { outline: '2px solid #eceef1', outlineOffset: -2 } : { opacity: 0.55 }) }} />
+            <img src={api.imageUrl(image.image_id)} alt="" loading="lazy" style={{ width: 88, height: 50, objectFit: 'cover', borderRadius: 4, display: 'block', ...(position === index ? { outline: '2px solid var(--t1)', outlineOffset: -2 } : { opacity: 0.55 }) }} />
             <span style={{ height: 2, borderRadius: 1, background: DECISION_COLOR[image.decision] }} />
           </Link>)}
         </nav>}
@@ -288,12 +288,12 @@ function Studio({ imageId }: { imageId: string }) {
         <section aria-labelledby="opt" style={{ padding: '18px 20px 20px', borderTop: '1px solid var(--line)', display: 'flex', flexDirection: 'column', gap: 14 }}>
           <div style={{ display: 'flex', alignItems: 'baseline', justifyContent: 'space-between' }}><h2 id="opt" className="t-h">Nhãn AI hay gán từ đầu</h2><span className="t-c nw">giây mô phỏng</span></div>
           <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
-            {columns.map(column => <div key={column.title} style={{ display: 'flex', flexDirection: 'column', gap: 10, padding: '12px 12px 14px', borderRadius: 10, ...(column.chosen ? { background: 'var(--raised)', boxShadow: 'inset 0 0 0 1px #3a3e46' } : { boxShadow: 'inset 0 0 0 1px var(--line)' }) }}>
+            {columns.map(column => <div key={column.title} style={{ display: 'flex', flexDirection: 'column', gap: 10, padding: '12px 12px 14px', borderRadius: 10, ...(column.chosen ? { background: 'var(--raised)', boxShadow: 'inset 0 0 0 1px var(--ring)' } : { boxShadow: 'inset 0 0 0 1px var(--line)' }) }}>
               <div style={{ display: 'flex', alignItems: 'center', gap: 6, height: 20 }}><span className="nw" style={{ fontSize: 14, fontWeight: 500 }}>{column.title}</span>
-                {column.chosen && <span className="nw" style={{ marginLeft: 'auto', fontSize: 12, lineHeight: '16px', fontWeight: 500, padding: '2px 6px', borderRadius: 5, background: 'rgba(134,168,255,0.16)', color: '#aec4ff' }}>Đề xuất</span>}</div>
+                {column.chosen && <span className="nw" style={{ marginLeft: 'auto', fontSize: 12, lineHeight: '16px', fontWeight: 500, padding: '2px 6px', borderRadius: 5, background: 'var(--acc-soft)', color: 'var(--acc-text)' }}>Đề xuất</span>}</div>
               {column.point ? <>
                 <span className="t-m1">{fixed(column.point.predicted_workload, 0)}<span className="unit">s</span></span>
-                <span style={{ height: 4, borderRadius: 2, background: '#0c0d0f' }}><span className="bar" style={{ display: 'block', height: 4, borderRadius: 2, background: column.color, width: `${column.point.predicted_workload / widest * 100}%` }} /></span>
+                <span style={{ height: 4, borderRadius: 2, background: 'var(--base)' }}><span className="bar" style={{ display: 'block', height: 4, borderRadius: 2, background: column.color, width: `${column.point.predicted_workload / widest * 100}%` }} /></span>
                 <span style={{ display: 'flex', flexDirection: 'column', gap: 2 }}><span className="t-c nw">Lỗi còn lại</span><span className="nw" style={{ fontSize: 16, lineHeight: '22px', fontWeight: 600 }}>{fixed(column.point.predicted_weighted_error_rate * 100)}%</span></span>
               </> : <span className="t-c">Chưa có phương án này. Phân tích lại ảnh để xem.</span>}
             </div>)}
@@ -348,8 +348,8 @@ function Studio({ imageId }: { imageId: string }) {
 }
 
 function CardFrame({ swatch, title, meta, closable, close, children }: { swatch: string; title: string; meta: string; closable: boolean; close: () => void; children: ReactNode }) {
-  return <div style={{ position: 'absolute', left: 16, bottom: 16, zIndex: 5, width: 260, boxSizing: 'border-box', padding: '14px 16px', borderRadius: 10, background: 'rgba(29,31,35,0.96)',
-    border: '1px solid var(--line2)', boxShadow: '0 12px 32px rgba(0,0,0,0.45)', display: 'flex', flexDirection: 'column', gap: 10 }} onPointerDown={event => event.stopPropagation()}>
+  return <div style={{ position: 'absolute', left: 16, bottom: 16, zIndex: 5, width: 260, boxSizing: 'border-box', padding: '14px 16px', borderRadius: 10, background: 'var(--card)',
+    border: '1px solid var(--line2)', boxShadow: '0 12px 32px var(--shadow)', display: 'flex', flexDirection: 'column', gap: 10 }} onPointerDown={event => event.stopPropagation()}>
     <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
       <span style={{ width: 10, height: 10, borderRadius: 2, boxSizing: 'border-box', border: swatch }} />
       <strong className="nw" style={{ fontSize: 14, fontWeight: 600 }}>{title}</strong><span className="t-c nw" style={{ marginLeft: 'auto' }}>{meta}</span>
@@ -362,7 +362,7 @@ function CardFrame({ swatch, title, meta, closable, close, children }: { swatch:
 function CardRow({ name, color, value, width }: { name: string; color: string; value: string; width: string }) {
   return <div style={{ display: 'grid', gridTemplateColumns: '84px minmax(0,1fr) 40px', alignItems: 'center', gap: 10, fontSize: 13 }}>
     <span className="nw" style={{ color: 'var(--t2)' }}>{name}</span>
-    <span style={{ height: 4, borderRadius: 2, background: '#0c0d0f' }}><span className="bar" style={{ display: 'block', height: 4, borderRadius: 2, background: color, width }} /></span>
+    <span style={{ height: 4, borderRadius: 2, background: 'var(--base)' }}><span className="bar" style={{ display: 'block', height: 4, borderRadius: 2, background: color, width }} /></span>
     <span className="nw" style={{ textAlign: 'right', fontWeight: 500 }}>{value}</span>
   </div>
 }

@@ -13,10 +13,10 @@ const at = (value: number, low: number, high: number) => `${(value - low) / (hig
 const integer = (value: number) => Math.round(value).toLocaleString('vi-VN')
 const FIXED_DIFFERENCE = 'proposed - best_single_option_from_cal_b'
 const METHODS: [string, string, string][] = [
-  ['proposed', 'ALCE', 'background:#86a8ff'], ['fixed_option', 'Một phương án cho mọi ảnh', 'background:#7d828c'],
-  ['manual_only', 'Gán từ đầu toàn bộ', 'background:#a48bff'], ['oracle', 'Oracle', 'border:1.5px dashed #b3b7bf;background:rgba(179,183,191,0.06)'],
+  ['proposed', 'ALCE', 'background:var(--acc)'], ['fixed_option', 'Một phương án cho mọi ảnh', 'background:var(--muted2)'],
+  ['manual_only', 'Gán từ đầu toàn bộ', 'background:var(--man)'], ['oracle', 'Oracle', 'border:1.5px dashed var(--t2);background:var(--faint)'],
 ]
-const DECISIONS: [string, string, string][] = [['quick_review', 'Duyệt nhanh', '#3fbfa8'], ['correction', 'Chỉnh sửa', '#e0a752'], ['manual_annotation', 'Gán từ đầu', '#a48bff']]
+const DECISIONS: [string, string, string][] = [['quick_review', 'Duyệt nhanh', 'var(--quick)'], ['correction', 'Chỉnh sửa', 'var(--corr)'], ['manual_annotation', 'Gán từ đầu', 'var(--man)']]
 const css = (text: string) => Object.fromEntries(text.split(';').filter(Boolean).map(rule => {
   const [key, ...value] = rule.split(':')
   return [key.trim().replace(/-([a-z])/g, (_, letter) => letter.toUpperCase()), value.join(':').trim()]
@@ -43,7 +43,7 @@ function Overview({ research, target, setTarget }: { research: any; target: Targ
   const mix = DECISIONS.map(([key, label, color]) => ({ label, color, share: proposed.decision_shares?.[key] ?? 0 }))
   mix.forEach(item => {
     const from = start * 100, to = (start + item.share) * 100
-    if (item.share > 0) { stops.push(`${item.color} ${from}% ${to}%`); if (item.share < 0.999) stops.push(`#111214 ${to - 0.35}% ${to}%`) }
+    if (item.share > 0) { stops.push(`${item.color} ${from}% ${to}%`); if (item.share < 0.999) stops.push(`var(--bg) ${to - 0.35}% ${to}%`) }
     start += item.share
   })
 
@@ -74,12 +74,12 @@ function Overview({ research, target, setTarget }: { research: any; target: Targ
           <div className="sh"><h2 className="h2">Chất lượng nhãn</h2><span className="cap">tỉ lệ lỗi có trọng số theo nhãn chuẩn</span></div>
           <div style={{ display: 'flex', alignItems: 'baseline', gap: 12 }}><span className="t-m2">−{fixed((1 - proposed.weighted_error_rate / unreviewed) * 100, 0)}%</span><span className="cap">lỗi giảm tương đối</span></div>
           <div style={{ display: 'flex', flexDirection: 'column', gap: 18, position: 'relative' }}>
-            {([['Nhãn AI ban đầu', unreviewed, '#5c6068', 1], ['Sau ALCE', proposed.weighted_error_rate, '#86a8ff', 2]] as const).map(([label, value, color, digits]) =>
+            {([['Nhãn AI ban đầu', unreviewed, 'var(--muted)', 1], ['Sau ALCE', proposed.weighted_error_rate, 'var(--acc)', 2]] as const).map(([label, value, color, digits]) =>
               <div key={label} style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
                 <div style={{ display: 'flex', alignItems: 'baseline' }}><span style={{ fontSize: 14 }}>{label}</span><span className="nw" style={{ marginLeft: 'auto', fontSize: 20, lineHeight: '24px', fontWeight: 600 }}>{pc(value, digits)}</span></div>
                 <div style={{ position: 'relative', height: 32, borderRadius: 4, background: 'var(--raised)' }} role="img" aria-label={`${label}: ${pc(value, digits)}`}>
                   <div className="bar" style={{ position: 'absolute', left: 0, top: 0, bottom: 0, borderRadius: 4, background: color, width: at(value, 0, 0.4) }} />
-                  <div style={{ position: 'absolute', top: -4, bottom: -4, width: 0, borderLeft: '1.5px dashed #eceef1', left: at(targetValue, 0, 0.4), transition: 'left .25s' }} />
+                  <div style={{ position: 'absolute', top: -4, bottom: -4, width: 0, borderLeft: '1.5px dashed var(--t1)', left: at(targetValue, 0, 0.4), transition: 'left .25s' }} />
                 </div>
               </div>)}
             <div style={{ position: 'relative', height: 16 }}><span className="ax" style={{ transform: 'translateX(-50%)', color: 'var(--t1)', left: at(targetValue, 0, 0.4) }}>mục tiêu {targetLabel(target)}</span><span className="ax" style={{ right: 0 }}>40%</span></div>
@@ -117,7 +117,7 @@ function Overview({ research, target, setTarget }: { research: any; target: Targ
             <div style={{ position: 'absolute', inset: 0, display: 'flex', gap: 24 }}>
               {TARGETS.map(key => { const group = quality.targets[key].points, on = key === target
                 return <div key={key} className="grp" role="button" tabIndex={0} aria-label={`Chọn mục tiêu ${targetLabel(key)}`} aria-pressed={on} onClick={() => setTarget(key)}
-                  onKeyDown={event => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); setTarget(key) } }} style={on ? { background: 'rgba(134,168,255,0.06)' } : undefined}>
+                  onKeyDown={event => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); setTarget(key) } }} style={on ? { background: 'var(--acc-faint)' } : undefined}>
                   {METHODS.map(([method, name, swatch], index) => { const point = group[method], id = key + index, height = at(Math.min(point.mean_workload, yMax), 0, yMax)
                     return <div key={method} className="col" onMouseEnter={() => setHover(id)} onMouseLeave={() => setHover(null)}
                       style={{ opacity: highlight !== null && highlight !== index ? 0.25 : on || highlight !== null ? 1 : 0.55 }}>
@@ -146,8 +146,8 @@ function Overview({ research, target, setTarget }: { research: any; target: Targ
       <div className="sh"><h2 className="h2">Bảng kết quả</h2><span className="cap">mục tiêu {targetLabel(target)}, trung bình trên {images} ảnh</span></div>
       <table className="tbl">
         <thead><tr><th>Phương pháp</th><th>Giây mỗi ảnh</th><th>Lỗi còn lại</th><th>Vật quan trọng bị sót mỗi ảnh</th><th>Mục tiêu</th><th>So với một phương án cho mọi ảnh</th></tr></thead>
-        <tbody>{([['proposed', 'ALCE', '', 'background:#86a8ff'], ['fixed_option', 'Một phương án cho mọi ảnh', '', 'background:#7d828c'], ['manual_only', 'Gán từ đầu toàn bộ', '', 'background:#a48bff'],
-          ['oracle', 'Oracle', 'cận dưới lý thuyết', 'border:1.5px dashed #b3b7bf'], ['p5_policy', 'Quy tắc P5', 'baseline cũ', 'background:#3a3d44']] as const).map(([method, name, sub, swatch]) => {
+        <tbody>{([['proposed', 'ALCE', '', 'background:var(--acc)'], ['fixed_option', 'Một phương án cho mọi ảnh', '', 'background:var(--muted2)'], ['manual_only', 'Gán từ đầu toàn bộ', '', 'background:var(--man)'],
+          ['oracle', 'Oracle', 'cận dưới lý thuyết', 'border:1.5px dashed var(--t2)'], ['p5_policy', 'Quy tắc P5', 'baseline cũ', 'background:var(--ring)']] as const).map(([method, name, sub, swatch]) => {
           const point = points[method]
           return <tr key={method} className={method === 'proposed' ? 'hl' : ''}>
             <td><span className="nw" style={{ display: 'inline-flex', alignItems: 'center', gap: 10 }}><span className="sw" style={css(swatch)} />
@@ -166,7 +166,7 @@ function Overview({ research, target, setTarget }: { research: any; target: Targ
       <div className="sh"><h2 className="h2">Khi nào nên dùng nhãn AI</h2><span className="nw" style={{ display: 'inline-flex', alignItems: 'center', height: 24, padding: '0 10px', borderRadius: 6, fontSize: 12, fontWeight: 500, background: 'var(--raised)', color: 'var(--t2)' }}>Đánh giá khám phá, {equal.split}</span></div>
       <div style={{ display: 'grid', gridTemplateColumns: '72px minmax(0,1.5fr) 200px minmax(0,1fr)', columnGap: 32, alignItems: 'center' }}>
         <span /><span className="cap">Công sức sửa nhãn AI so với gán từ đầu</span><span className="cap nw" style={{ textAlign: 'right' }}>Lỗi đạt được, AI / từ đầu</span><span className="cap">Ảnh mà gán từ đầu rẻ hơn</span>
-        {TARGETS.map(key => { const value = -equal.pooled_saving_uniform_review_vs_manual[key], negative = value < 0, color = negative ? '#e0a752' : '#a48bff', share = equal.per_image[key].share_manual_cheaper
+        {TARGETS.map(key => { const value = -equal.pooled_saving_uniform_review_vs_manual[key], negative = value < 0, color = negative ? 'var(--corr)' : 'var(--man)', share = equal.per_image[key].share_manual_cheaper
           return [
             <span key={key + 't'} className="nw" style={{ fontSize: 20, lineHeight: '56px', fontWeight: 600 }}>{targetLabel(key)}</span>,
             <div key={key + 'b'} style={{ display: 'flex', alignItems: 'center', gap: 16, height: 56 }}>
@@ -176,11 +176,11 @@ function Overview({ research, target, setTarget }: { research: any; target: Targ
             </div>,
             <span key={key + 'r'} className="nw" style={{ textAlign: 'right', fontSize: 15 }}>{pc(equal.frontier.uniform_review[key].weighted_error_rate)} / {pc(equal.frontier.manual[key].weighted_error_rate)}</span>,
             <div key={key + 's'} style={{ display: 'flex', alignItems: 'center', gap: 14 }}><div style={{ flex: 1, height: 10, borderRadius: 5, background: 'var(--raised)', position: 'relative' }}>
-              <div className="bar" style={{ position: 'absolute', left: 0, top: 0, bottom: 0, borderRadius: 5, background: '#a48bff', width: `${share * 100}%` }} /></div>
+              <div className="bar" style={{ position: 'absolute', left: 0, top: 0, bottom: 0, borderRadius: 5, background: 'var(--man)', width: `${share * 100}%` }} /></div>
               <span className="nw" style={{ flex: '0 0 40px', textAlign: 'right', fontSize: 16, fontWeight: 600 }}>{fixed(share * 100, 0)}%</span></div>,
           ] })}
       </div>
-      <div style={{ display: 'flex', gap: 24, alignItems: 'center' }}><span className="lg"><span className="sw" style={{ background: '#e0a752' }} />Sửa nhãn AI rẻ hơn</span><span className="lg"><span className="sw" style={{ background: '#a48bff' }} />Gán từ đầu rẻ hơn</span></div>
+      <div style={{ display: 'flex', gap: 24, alignItems: 'center' }}><span className="lg"><span className="sw" style={{ background: 'var(--corr)' }} />Sửa nhãn AI rẻ hơn</span><span className="lg"><span className="sw" style={{ background: 'var(--man)' }} />Gán từ đầu rẻ hơn</span></div>
       <p className="note">Mỗi cách lấy phương án rẻ nhất đạt cùng mục tiêu, nên lỗi thực tế đạt được khác nhau. Kết quả này thuộc đánh giá khám phá, tách khỏi protocol cuối trên final_test ở trên.</p>
     </section>}
   </>
@@ -213,14 +213,14 @@ function Experiments({ research }: { research: any }) {
   const confidence = errors.confidence.per_event_auprc, lightgbm = errors.lightgbm_hierarchical.per_event_auprc
 
   const missing = research.missing, methods = missing.final_test.methods
-  const missingMethods: [string, string, string][] = [['b1_only', 'Chỉ ứng viên', '#7d828c'], ['b2_regions_only', 'Chỉ vùng', '#4a4d55'], ['unified_regions', 'Ứng viên và vùng', '#86a8ff']]
+  const missingMethods: [string, string, string][] = [['b1_only', 'Chỉ ứng viên', 'var(--muted2)'], ['b2_regions_only', 'Chỉ vùng', 'var(--muted3)'], ['unified_regions', 'Ứng viên và vùng', 'var(--acc)']]
 
   const effort = research.effort, density: number[][] = research.effort_density.counts, edges: number[] = research.effort_density.edges
   const maxCount = Math.max(1, ...density.flat())
   const cells: { background: string; title: string }[] = []
   for (let row = density.length - 1; row >= 0; row--) for (let column = 0; column < density[row].length; column++) {
     const count = density[row][column]
-    cells.push({ background: count ? `rgba(134,168,255,${(0.1 + 0.9 * Math.sqrt(count / maxCount)).toFixed(2)})` : 'rgba(255,255,255,0.025)', title: `${count} ảnh` })
+    cells.push({ background: count ? `color-mix(in srgb, var(--acc) ${(100 * (0.1 + 0.9 * Math.sqrt(count / maxCount))).toFixed(0)}%, transparent)` : 'var(--faint)', title: `${count} ảnh` })
   }
   const edgeLow = edges[0], edgeHigh = edges[edges.length - 1]
   const effortTicks = [0, 0.25, 0.5, 0.75, 1].map(step => edgeLow + step * (edgeHigh - edgeLow))
@@ -254,17 +254,17 @@ function Experiments({ research }: { research: any }) {
             <span className="cap nw">từ {kpi.from} <span style={{ color: 'var(--ok)', fontWeight: 500, marginLeft: 6 }}>{kpi.delta}</span></span></div>)}
         </div>
         <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 20, marginBottom: 6 }}><span className="cap">Recall theo lớp</span><span className="lg" style={{ marginLeft: 'auto' }}><span className="sw" style={{ background: '#5c6068' }} />Pretrained</span><span className="lg"><span className="sw" style={{ background: '#86a8ff' }} />Fine-tune</span></div>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 20, marginBottom: 6 }}><span className="cap">Recall theo lớp</span><span className="lg" style={{ marginLeft: 'auto' }}><span className="sw" style={{ background: 'var(--muted)' }} />Pretrained</span><span className="lg"><span className="sw" style={{ background: 'var(--acc)' }} />Fine-tune</span></div>
           {sorted.map(([name, before, after, count]) => { const delta = Math.round(after * 100) - Math.round(before * 100)
             return <div key={name} style={{ display: 'grid', gridTemplateColumns: grid, columnGap: 16, alignItems: 'center', height: 34 }}>
               <span className="nw" style={{ fontSize: 14 }}>{name}</span><span className="nw cap" style={{ textAlign: 'right' }}>{integer(count)}</span>
               <div style={{ position: 'relative', height: 34 }} role="img" aria-label={`${name}: recall ${fixed(before * 100, 0)}% → ${fixed(after * 100, 0)}%`}>
                 {[25, 50, 75].map(x => <span key={x} style={{ position: 'absolute', top: 0, bottom: 0, width: 1, background: 'var(--line)', left: `${x}%` }} />)}
-                <div className="bar" style={{ position: 'absolute', left: 0, top: 8, height: 7, borderRadius: '0 2px 2px 0', background: '#5c6068', width: `${before * 100}%` }} />
-                <div className="bar" style={{ position: 'absolute', left: 0, top: 17, height: 10, borderRadius: '0 3px 3px 0', background: '#86a8ff', width: `${after * 100}%` }} />
+                <div className="bar" style={{ position: 'absolute', left: 0, top: 8, height: 7, borderRadius: '0 2px 2px 0', background: 'var(--muted)', width: `${before * 100}%` }} />
+                <div className="bar" style={{ position: 'absolute', left: 0, top: 17, height: 10, borderRadius: '0 3px 3px 0', background: 'var(--acc)', width: `${after * 100}%` }} />
               </div>
               <span className="nw" style={{ textAlign: 'right', fontSize: 14 }}><span style={{ color: 'var(--t2)' }}>{fixed(before * 100, 0)}</span> → <span style={{ fontWeight: 600 }}>{fixed(after * 100, 0)}%</span></span>
-              <span className="nw" style={{ textAlign: 'right', fontSize: 13, fontWeight: 500, color: delta < 0 ? '#ff6b7a' : 'var(--ok)' }}>{count < 5 ? '' : signed(delta, 0)}</span>
+              <span className="nw" style={{ textAlign: 'right', fontSize: 13, fontWeight: 500, color: delta < 0 ? 'var(--neg)' : 'var(--ok)' }}>{count < 5 ? '' : signed(delta, 0)}</span>
             </div> })}
           <div style={{ display: 'grid', gridTemplateColumns: grid, columnGap: 16 }}><span /><span className="cap" style={{ textAlign: 'right' }}>số vật</span>
             <div style={{ position: 'relative', height: 16 }}>{[0, 25, 50, 75, 100].map(x => <span key={x} className="ax" style={{ transform: 'translateX(-50%)', left: `${x}%` }}>{x}%</span>)}</div><span /><span /></div>
@@ -277,15 +277,15 @@ function Experiments({ research }: { research: any }) {
       <div className="sh"><h2 className="h2">Object-level Error Estimator</h2><span className="cap">AUPRC phát hiện box lỗi, {errors.split}</span></div>
       <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0,1fr) 260px', gap: 56, alignItems: 'start' }}>
         <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-          <div style={{ display: 'flex', gap: 20, justifyContent: 'flex-end' }}><span className="lg"><span className="sw" style={{ background: '#5c6068' }} />Độ tin cậy YOLO</span><span className="lg"><span className="sw" style={{ background: '#86a8ff' }} />LightGBM</span></div>
+          <div style={{ display: 'flex', gap: 20, justifyContent: 'flex-end' }}><span className="lg"><span className="sw" style={{ background: 'var(--muted)' }} />Độ tin cậy YOLO</span><span className="lg"><span className="sw" style={{ background: 'var(--acc)' }} />LightGBM</span></div>
           <div style={{ display: 'flex', gap: 12 }}>
             <div style={{ position: 'relative', width: 36, height: 240, flex: '0 0 36px' }}>{[0, 0.1, 0.2, 0.3, 0.4].map(value => <span key={value} className="ax" style={{ right: 4, transform: 'translateY(50%)', bottom: at(value, 0, errorMax) }}>{fixed(value)}</span>)}</div>
             <div style={{ flex: 1, display: 'flex', flexDirection: 'column' }}>
               <div style={{ position: 'relative', height: 240 }}>{[0, 0.1, 0.2, 0.3, 0.4].map(value => <div key={value} style={{ position: 'absolute', left: 0, right: 0, height: 1, background: 'var(--line)', bottom: at(value, 0, errorMax) }} />)}
                 <div style={{ position: 'absolute', inset: 0, display: 'flex' }}>
                   {errorGroups.map(([key]) => <div key={key} style={{ flex: 1, display: 'flex', justifyContent: 'center', alignItems: 'flex-end', gap: 8, height: '100%' }}>
-                    <div className="col" style={{ width: 52 }}><span className="cv" style={{ fontSize: 13, lineHeight: '16px', color: 'var(--t2)', bottom: `calc(${at(confidence[key], 0, errorMax)} + 6px)` }}>{fixed(confidence[key], 2)}</span><div className="bar" style={{ borderRadius: '4px 4px 0 0', background: '#5c6068', height: at(confidence[key], 0, errorMax) }} /></div>
-                    <div className="col" style={{ width: 52 }}><span className="cv" style={{ fontSize: 14, lineHeight: '18px', fontWeight: 600, bottom: `calc(${at(lightgbm[key], 0, errorMax)} + 6px)` }}>{fixed(lightgbm[key], 2)}</span><div className="bar" style={{ borderRadius: '4px 4px 0 0', background: '#86a8ff', height: at(lightgbm[key], 0, errorMax) }} /></div>
+                    <div className="col" style={{ width: 52 }}><span className="cv" style={{ fontSize: 13, lineHeight: '16px', color: 'var(--t2)', bottom: `calc(${at(confidence[key], 0, errorMax)} + 6px)` }}>{fixed(confidence[key], 2)}</span><div className="bar" style={{ borderRadius: '4px 4px 0 0', background: 'var(--muted)', height: at(confidence[key], 0, errorMax) }} /></div>
+                    <div className="col" style={{ width: 52 }}><span className="cv" style={{ fontSize: 14, lineHeight: '18px', fontWeight: 600, bottom: `calc(${at(lightgbm[key], 0, errorMax)} + 6px)` }}>{fixed(lightgbm[key], 2)}</span><div className="bar" style={{ borderRadius: '4px 4px 0 0', background: 'var(--acc)', height: at(lightgbm[key], 0, errorMax) }} /></div>
                   </div>)}
                 </div></div>
               <div style={{ display: 'flex', borderTop: '1px solid var(--line2)', paddingTop: 10 }}>{errorGroups.map(([key, label]) => <span key={key} className="nw" style={{ flex: 1, textAlign: 'center', fontSize: 14 }}>{label}</span>)}</div>
@@ -303,7 +303,7 @@ function Experiments({ research }: { research: any }) {
       <div className="sh"><h2 className="h2">Region-level Missing Estimator</h2><span className="cap">vật bị sót nằm trong vùng đã xem, {missing.final_test.split}</span></div>
       <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0,1fr) minmax(0,1.15fr)', gap: 72, alignItems: 'start' }}>
         <div style={{ display: 'flex', flexDirection: 'column', gap: 28 }}>
-          {([['Diện tích ảnh cần xem', missing.area_budget, '#5c6068'], ['Vật bị sót được bao phủ', methods.unified_regions.all_missed, '#86a8ff']] as [string, number, string][]).map(([label, value, color]) =>
+          {([['Diện tích ảnh cần xem', missing.area_budget, 'var(--muted)'], ['Vật bị sót được bao phủ', methods.unified_regions.all_missed, 'var(--acc)']] as [string, number, string][]).map(([label, value, color]) =>
             <div key={label} style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
               <div style={{ display: 'flex', alignItems: 'baseline' }}><span style={{ fontSize: 14 }}>{label}</span><span className="t-m1" style={{ marginLeft: 'auto' }}>{fixed(value * 100, 0)}%</span></div>
               <div style={{ height: 28, borderRadius: 4, background: 'var(--raised)', position: 'relative', overflow: 'hidden' }}><div className="bar" style={{ position: 'absolute', left: 0, top: 0, bottom: 0, background: color, width: `${value * 100}%` }} /></div>
@@ -333,7 +333,7 @@ function Experiments({ research }: { research: any }) {
               {cells.map((cell, index) => <span key={index} title={cell.title} style={{ aspectRatio: '1', background: cell.background }} />)}
             </div>
             <svg style={{ position: 'absolute', inset: 0, width: '100%', height: '100%', overflow: 'visible', pointerEvents: 'none' }} viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">
-              <line x1="0" y1="100" x2="100" y2="0" stroke="#eceef1" strokeOpacity="0.55" strokeWidth="1.2" strokeDasharray="5 4" vectorEffect="non-scaling-stroke" /></svg>
+              <line x1="0" y1="100" x2="100" y2="0" stroke="var(--t1)" strokeOpacity="0.55" strokeWidth="1.2" strokeDasharray="5 4" vectorEffect="non-scaling-stroke" /></svg>
             {effortTicks.map(value => { const position = at(value, edgeLow, edgeHigh)
               return <span key={value}><span className="ax" style={{ bottom: -22, transform: 'translateX(-50%)', left: position }}>{fixed(value, 2)}</span>
                 <span className="ax" style={{ left: -34, width: 28, textAlign: 'right', transform: 'translateY(50%)', bottom: position }}>{fixed(value, 2)}</span></span> })}
@@ -341,7 +341,7 @@ function Experiments({ research }: { research: any }) {
             <span className="ax" style={{ left: -44, top: '50%', transform: 'translate(-50%,-50%) rotate(-90deg)', color: 'var(--t1)' }}>tham chiếu</span>
           </div>
           <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 6, marginTop: 4 }}><span className="ax" style={{ position: 'static' }}>nhiều</span>
-            <div style={{ width: 10, height: 200, borderRadius: 3, background: 'linear-gradient(to top,rgba(134,168,255,0.08),rgba(134,168,255,1))' }} /><span className="ax" style={{ position: 'static' }}>ít</span></div>
+            <div style={{ width: 10, height: 200, borderRadius: 3, background: 'linear-gradient(to top,var(--acc-faint),var(--acc))' }} /><span className="ax" style={{ position: 'static' }}>ít</span></div>
         </div>
         <div style={{ display: 'flex', flexDirection: 'column', gap: 28 }}>
           <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}><span className="cap">AUROC tách ảnh tốt và ảnh cần sửa nhiều</span><span className="t-m1">{fixed(effort.good_bad_auroc.auroc, 2)}</span>
@@ -369,8 +369,8 @@ function Experiments({ research }: { research: any }) {
               <span className="ax" style={{ left: -46, width: 38, textAlign: 'right', transform: 'translateY(50%)', bottom: tick.position }}>{tick.label}</span>
               <span className="ax" style={{ bottom: -22, transform: 'translateX(-50%)', left: tick.position }}>{tick.label}</span></span>)}
             <svg style={{ position: 'absolute', inset: 0, width: '100%', height: '100%', overflow: 'visible' }} viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">
-              <line x1="0" y1="100" x2="100" y2="0" stroke="#eceef1" strokeOpacity="0.45" strokeWidth="1.2" strokeDasharray="5 4" vectorEffect="non-scaling-stroke" /></svg>
-            {plot.points.map((point, index) => <span key={index} className="dot" title={point.title} style={{ width: 12, height: 12, background: '#86a8ff', boxShadow: '0 0 0 2px var(--bg)', transition: 'left .3s,bottom .3s', left: point.x, bottom: point.y, transform: 'translate(-50%,50%)' }} />)}
+              <line x1="0" y1="100" x2="100" y2="0" stroke="var(--t1)" strokeOpacity="0.45" strokeWidth="1.2" strokeDasharray="5 4" vectorEffect="non-scaling-stroke" /></svg>
+            {plot.points.map((point, index) => <span key={index} className="dot" title={point.title} style={{ width: 12, height: 12, background: 'var(--acc)', boxShadow: '0 0 0 2px var(--bg)', transition: 'left .3s,bottom .3s', left: point.x, bottom: point.y, transform: 'translate(-50%,50%)' }} />)}
             <span className="ax" style={{ right: 0, bottom: -42 }}>dự đoán</span><span className="ax" style={{ left: -48, top: -26 }}>mô phỏng</span>
           </div>
         </div>)}
@@ -383,7 +383,7 @@ function Experiments({ research }: { research: any }) {
           return <tr key={key} className={key === calibrationTarget ? 'hl' : ''}>
             <td style={{ fontWeight: 600 }}>{targetLabel(key)}</td>
             <td style={{ textAlign: 'left', paddingLeft: 24 }}><span style={{ display: 'inline-flex', alignItems: 'center', gap: 12 }}><span style={{ width: 140, height: 8, borderRadius: 4, background: 'var(--raised)', position: 'relative' }}>
-              <span className="bar" style={{ position: 'absolute', left: 0, top: 0, bottom: 0, borderRadius: 4, background: '#86a8ff', width: `${share * 100}%` }} /></span><span style={{ fontWeight: 600 }}>{fixed(share * 100, 0)}%</span></span></td>
+              <span className="bar" style={{ position: 'absolute', left: 0, top: 0, bottom: 0, borderRadius: 4, background: 'var(--acc)', width: `${share * 100}%` }} /></span><span style={{ fontWeight: 600 }}>{fixed(share * 100, 0)}%</span></span></td>
             <td><span style={{ fontWeight: 600 }}>{signed(difference.difference)} s</span><span className="cap" style={{ marginLeft: 8 }}>{signed(difference.ci95[0])} đến {signed(difference.ci95[1])}</span></td>
             <td>{manual.precision == null ? '—' : `${fixed(manual.precision * 100, 0)}%`} / {manual.recall == null ? '—' : `${fixed(manual.recall * 100, 0)}%`}</td>
             <td>{pc(quantiles['0.5'], digits)} / {pc(quantiles['0.9'], digits)}</td>
