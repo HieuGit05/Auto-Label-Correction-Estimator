@@ -1,6 +1,6 @@
 // Studio API client: every number on screen comes from these calls (no fixture data).
 import { request } from '../services/api'
-import type { Analysis, BatchView, Batch, Cases, CvatCreated, CvatExported, CvatPlan, CvatStatus, Health, Research } from './types'
+import type { Analysis, BatchView, Batch, Cases, CvatCreated, CvatExported, CvatGroupTasks, CvatPlan, CvatStatus, Health, Research } from './types'
 
 const id = (value: string) => encodeURIComponent(value)
 const base = (import.meta.env.VITE_API_BASE_URL || '/api').replace(/\/$/, '')
@@ -24,6 +24,7 @@ export const api = {
     return request<BatchView>(`/v5/batches?name=${id(name)}`, { method: 'POST', body, signal: slow() })
   },
   sampleBatch: (imageIds?: string[], name?: string) => request<BatchView>('/v5/batches/sample', json({ image_ids: imageIds ?? [], name: name ?? '' })),
+  cvatGroupTasks: () => request<CvatGroupTasks>('/v5/cvat/group-tasks', { signal: AbortSignal.timeout(60_000) }),
   cvatStatus: () => request<CvatStatus>('/v5/cvat/status', { signal: AbortSignal.timeout(30_000) }),
   cvatPlan: (batchId: string, target: string) => request<CvatPlan>(`/v5/batches/${id(batchId)}/cvat?target=${target}`, { signal: slow() }),
   cvatCreate: (batchId: string, target: string) => request<CvatCreated>(`/v5/batches/${id(batchId)}/cvat?target=${target}`, { method: 'POST', signal: slow() }),

@@ -353,3 +353,73 @@ def create_group_task(sandbox, plan: GroupTaskPlan, image_paths: dict[str, Path]
         "guidance_tags_imported": imported_tags,
         "url": f"{sandbox.client.api_map.host}/tasks/{task.id}",
     }
+
+
+# --- listing the group tasks of the sandbox (read-only) -----------------------------------------
+
+
+def parse_group_task_name(name: str, settings: V5CvatSettings) -> dict | None:
+    """Batch key, decision, target and protocol encoded in a group task name, or None when the
+    name was not produced by `plan_batch_tasks` (such tasks are never listed as ALCE work)."""
+    pattern = (
+        rf"^{re.escape(settings.batch_task_name_prefix)}-(?P<batch_key>[0-9a-f]{{10}})"
+        rf"-(?P<decision>{'|'.join(DECISION_ORDER)})-t(?P<target>[0-9.]+)-(?P<protocol>.+)$"
+    )
+    match = re.match(pattern, name)
+    if match is None:
+        return None
+    return {
+        "batch_key": match["batch_key"],
+        "decision": match["decision"],
+        "target": float(match["target"]),
+        "protocol_version": match["protocol"],
+    }
+
+
+def _iso(value) -> str | None:
+    return value.isoformat() if hasattr(value, "isoformat") else (str(value) if value else None)
+
+
+def _username(user) -> str | None:
+    return getattr(user, "username", None) if user is not None else None
+
+
+def list_group_tasks(sandbox) -> list[dict]:
+    """Every ALCE group task of the configured sandbox project with its live CVAT state
+    (GET requests only). Tasks of other projects, and sandbox tasks whose name does not follow
+    the group task scheme, are not returned. Newest first."""
+    project = sandbox.project()
+    if project is None or project.id != sandbox.settings.sandbox_project_id:
+        return []
+    rows = []
+    for task in project.get_tasks():
+        parsed = parse_group_task_name(task.name, sandbox.settings)
+        if parsed is None:
+            continue
+        jobs = [
+            {
+                "job_id": job.id,
+                "stage": job.stage,
+                "state": job.state,
+                "assignee": _username(getattr(job, "assignee", None)),
+                "updated_date": _iso(getattr(job, "updated_date", None)),
+            }
+            for job in task.get_jobs()
+        ]
+        rows.append(
+            {
+                **parsed,
+                "task_id": task.id,
+                "task_name": task.name,
+                "url": f"{sandbox.client.api_map.host}/tasks/{task.id}",
+                "status": task.status,
+                "frames": frame_count(task),
+                "jobs": jobs,
+                "jobs_completed": sum(job["state"] == "completed" for job in jobs),
+                "assignee": _username(getattr(task, "assignee", None)),
+                "created_date": _iso(getattr(task, "created_date", None)),
+                "updated_date": _iso(getattr(task, "updated_date", None)),
+            }
+        )
+    rows.sort(key=lambda row: row["task_id"], reverse=True)
+    return rows

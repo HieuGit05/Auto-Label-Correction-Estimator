@@ -20,6 +20,7 @@
     GET  /v5/cases                      representative cases (GT-free) and, in Evaluation
                                         Mode, mispredicted cases (GT-derived)
     GET  /v5/cvat/status                read-only CVAT preflight (server, auth, sandbox schema)
+    GET  /v5/cvat/group-tasks           ALCE group tasks of the sandbox, live state (read-only)
     GET  /v5/cvat/preview/{id}          legacy P5 single-image task (research baseline)
     POST /v5/cvat/tasks/{id}            create / reuse the sandbox task (--cvat-write only)
     GET  /v5/cvat/tasks/{id}/status     job stage / state
@@ -521,6 +522,34 @@ class V5Service:
             "alce_metadata_removed": not contains_alce_metadata(final, sandbox.settings),
         }
 
+    def cvat_group_tasks(self) -> dict:
+        """ALCE group tasks of the sandbox with their source batch (read-only)."""
+        from datetime import UTC, datetime
+
+        from alce.annotation.v5_cvat_batch import batch_key, list_group_tasks
+
+        sandbox = self.cvat()
+        batches: dict[str, object] = {}
+        for batch in self.batches.all():  # newest first: the newest batch owns a shared key
+            batches.setdefault(batch_key(batch.image_ids), batch)
+        items = []
+        for row in list_group_tasks(sandbox):
+            batch = batches.get(row["batch_key"])
+            items.append(
+                {
+                    **row,
+                    "batch_id": getattr(batch, "batch_id", None),
+                    "batch_name": getattr(batch, "name", None),
+                }
+            )
+        return {
+            "sandbox_project": sandbox.settings.sandbox_project_name,
+            "sandbox_id": sandbox.settings.sandbox_project_id,
+            "writes_enabled": self.cvat_writes,
+            "synced_at": datetime.now(UTC).isoformat(),
+            "items": items,
+        }
+
     # -- batches (batch-first product flow) --
 
     def protocol(self) -> dict:
@@ -864,6 +893,10 @@ def create_v5_app(service_loader: Callable[[], V5Service]) -> FastAPI:
     @app.get("/v5/cvat/status")
     def cvat_status() -> dict:
         return service().cvat_status()
+
+    @app.get("/v5/cvat/group-tasks")
+    def cvat_group_tasks() -> dict:
+        return cvat_call(service().cvat_group_tasks)
 
     @app.get("/v5/cvat/preview/{image_id}")
     def cvat_preview(image_id: str) -> dict:

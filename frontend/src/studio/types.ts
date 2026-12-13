@@ -78,6 +78,9 @@ export type GroupTask = {
 export type CvatPlan = { writes_enabled: boolean; tasks: GroupTask[] }
 export type CvatCreated = { tasks: { task_name: string; task_id: number; decision: Decision; created: boolean; frames: number; shapes_imported: number; guidance_tags_imported: number; url: string }[] }
 export type CvatExported = { tasks: { task_name: string; decision: Decision; final_file: string; boxes: number; alce_metadata_removed: boolean; plan_matches_export_before_edits: boolean }[] }
+export type CvatJob = { job_id: number; stage: string; state: string; assignee: string | null; updated_date: string | null }
+export type CvatGroupTask = { task_id: number; task_name: string; url: string; batch_key: string; batch_id: string | null; batch_name: string | null; decision: Decision; target: number; protocol_version: string; status: string; frames: number; jobs: CvatJob[]; jobs_completed: number; assignee: string | null; created_date: string | null; updated_date: string | null }
+export type CvatGroupTasks = { sandbox_project: string; sandbox_id: number; writes_enabled: boolean; synced_at: string; items: CvatGroupTask[] }
 export type CvatStatus = { connected: boolean; writes_enabled: boolean; error?: string; server_version?: string; sandbox_project?: string; sandbox_id?: number; schema_ready?: boolean }
 
 export type Cases = {

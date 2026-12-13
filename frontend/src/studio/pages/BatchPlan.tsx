@@ -17,7 +17,7 @@ function useCvatActions({ batchId, target }: { batchId: string; target: string }
   const status = useQuery({ queryKey: ['cvat-status'], queryFn: api.cvatStatus, staleTime: 60_000, retry: false })
   const connected = status.data?.connected === true
   const plan = useQuery({ queryKey: ['cvat-plan', batchId, target], queryFn: () => api.cvatPlan(batchId, target), enabled: connected })
-  const refresh = () => void cache.invalidateQueries({ queryKey: ['cvat-plan', batchId, target] })
+  const refresh = () => { void cache.invalidateQueries({ queryKey: ['cvat-plan', batchId, target] }); void cache.invalidateQueries({ queryKey: ['cvat-group-tasks'] }) }
   const create = useMutation({ mutationFn: () => api.cvatCreate(batchId, target), onSuccess: refresh })
   const exported = useMutation({ mutationFn: () => api.cvatExport(batchId, target) })
   const tasks = plan.data?.tasks ?? []
