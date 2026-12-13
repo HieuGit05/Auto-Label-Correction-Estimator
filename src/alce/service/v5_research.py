@@ -245,6 +245,66 @@ def ablation_section(report: dict, ablation: dict | None) -> dict:
     return {"rows": rows}
 
 
+QUALITY_METHODS = {
+    "proposed_conservative_mu": "proposed",
+    "best_single_option_from_cal_b": "fixed_option",
+    "manual_only_from_cal_b": "manual_only",
+    "oracle_per_image_ground_truth_ceiling": "oracle",
+}
+POINT_FIELDS = (
+    "mean_workload",
+    "weighted_error_rate",
+    "critical_missed_per_image",
+    "meets_target",
+    "decision_shares",
+)
+
+
+def quality_constrained_section(final: dict | None, feasibility: dict | None) -> dict | None:
+    """The locked v5-qc decision on final_test: one (workload, realized quality) point per method
+    and target, the P5 policy as the research baseline, paired differences with CIs, and the
+    estimator_val result of the same locked policy (consistency)."""
+    if final is None:
+        return None
+    targets = {}
+    for target, entry in final["targets"].items():
+        points = {
+            QUALITY_METHODS[name]: {k: values.get(k) for k in POINT_FIELDS}
+            for name, values in entry["methods"].items()
+            if name in QUALITY_METHODS
+        }
+        points["p5_policy"] = {k: entry["p5_locked_policy"].get(k) for k in POINT_FIELDS}
+        validation = None
+        if feasibility is not None:
+            pilot = feasibility["targets"].get(target, {}).get("E4_predicted", {}).get("locked")
+            if isinstance(pilot, dict) and isinstance(pilot.get("conservative"), dict):
+                validation = {
+                    k: pilot["conservative"].get(k)
+                    for k in ("mean_workload", "weighted_error_rate")
+                }
+        targets[target] = {
+            "is_primary": entry["is_primary"],
+            "points": points,
+            "fixed_option": entry["best_single_option"].get("option"),
+            "manual_only_option": entry["manual_only_option"].get("option"),
+            "paired_workload_differences": entry["paired_workload_differences"],
+            "share_of_oracle_saving_captured": entry["share_of_oracle_saving_captured"],
+            "manual_detection_vs_oracle": entry["manual_detection_vs_oracle"],
+            "estimator_val_proposed": validation,
+        }
+    return {
+        "split": final["split"],
+        "images": final["images"],
+        "version": final["version"],
+        "final_test_status": final["final_test_status"],
+        "quality_measure": final["quality_measure"],
+        "unreviewed_prelabels_weighted_error_rate": final[
+            "unreviewed_prelabels_weighted_error_rate"
+        ],
+        "targets": targets,
+    }
+
+
 def research_evidence(experiments: Path, models: Path) -> dict:
     """The six evidence sections of the research page, read from the stored artifacts."""
     experiments, models = Path(experiments), Path(models)
@@ -271,5 +331,9 @@ def research_evidence(experiments: Path, models: Path) -> dict:
         "effort": effort_section(report),
         "decision": decision_section(report),
         "ablation": ablation_section(report, ablation),
+        "quality_constrained": quality_constrained_section(
+            _read_json(experiments / "v5" / "qc_final" / "final_report.json"),
+            _read_json(experiments / "v5" / "qc" / "feasibility.json"),
+        ),
         "cost_label": "simulated annotation cost estimate",
     }

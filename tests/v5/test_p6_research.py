@@ -7,7 +7,11 @@ from pathlib import Path
 
 import pytest
 
-from alce.service.v5_research import detector_training_metrics, research_evidence
+from alce.service.v5_research import (
+    detector_training_metrics,
+    quality_constrained_section,
+    research_evidence,
+)
 
 
 def _write(path: Path, payload: dict) -> None:
@@ -69,3 +73,66 @@ def test_detector_training_metrics_takes_best_map50_95(tmp_path: Path) -> None:
     metrics = detector_training_metrics(path)
     assert metrics["epoch"] == 2 and metrics["epochs"] == 3 and metrics["map50_95"] == 0.3
     assert detector_training_metrics(tmp_path / "absent.csv") is None
+
+
+def _point(workload: float, rate: float) -> dict:
+    return {
+        "mean_workload": workload,
+        "weighted_error_rate": rate,
+        "critical_missed_per_image": 0.01,
+        "meets_target": rate <= 0.05,
+        "decision_shares": {"correction": 1.0},
+        "unused": 1,
+    }
+
+
+def test_quality_constrained_section_maps_methods_and_validation() -> None:
+    final = {
+        "split": "final_test",
+        "images": 4,
+        "version": "v5-qc-protocol-1",
+        "final_test_status": "historical holdout",
+        "quality_measure": "weighted residual",
+        "unreviewed_prelabels_weighted_error_rate": 0.39,
+        "targets": {
+            "0.05": {
+                "is_primary": True,
+                "methods": {
+                    "proposed_conservative_mu": _point(170.0, 0.045),
+                    "not_a_method": _point(1.0, 0.9),
+                },
+                "p5_locked_policy": _point(59.0, 0.19),
+                "best_single_option": {"option": {"family": "uniform_review"}},
+                "manual_only_option": {"option": {"family": "manual"}},
+                "paired_workload_differences": {},
+                "share_of_oracle_saving_captured": 0.3,
+                "manual_detection_vs_oracle": {},
+            }
+        },
+    }
+    feasibility = {
+        "targets": {
+            "0.05": {
+                "E4_predicted": {
+                    "locked": {
+                        "conservative": {"mean_workload": 169.0, "weighted_error_rate": 0.046}
+                    }
+                }
+            }
+        }
+    }
+    section = quality_constrained_section(final, feasibility)
+    target = section["targets"]["0.05"]
+    assert set(target["points"]) == {"proposed", "p5_policy"}
+    assert "unused" not in target["points"]["proposed"]
+    assert target["points"]["p5_policy"]["meets_target"] is False
+    assert target["estimator_val_proposed"] == {
+        "mean_workload": 169.0,
+        "weighted_error_rate": 0.046,
+    }
+    assert target["fixed_option"] == {"family": "uniform_review"}
+    assert quality_constrained_section(None, feasibility) is None
+    assert (
+        quality_constrained_section(final, None)["targets"]["0.05"]["estimator_val_proposed"]
+        is None
+    )
