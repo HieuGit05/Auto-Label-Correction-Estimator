@@ -40,9 +40,15 @@ kaggle.json
 *.parquet
 !tests/fixtures/**/*.parquet
 
+# --- Local development files: kept on the developer machine, never distributed ---
+.claude/
+/CLAUDE.md
+/docs/PLAN_V5.md
+/docs/*.docx
+
 # --- Tools ---
-.claude/settings.local.json
 .ipynb_checkpoints/
+*.tsbuildinfo
 .vscode/
 .idea/
 Thumbs.db

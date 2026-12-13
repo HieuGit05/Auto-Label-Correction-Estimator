@@ -3,8 +3,7 @@ import { BrowserRouter, Link, Route, Routes } from 'react-router-dom'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { StudioProvider } from './studio/context'
 import { StudioShell } from './studio/Shell'
-// Batch-first product UI (v5-qc), approved Claude Design handoff 1797138609-3730. Earlier pages stay in src/v5 and
-// src/studio (ImageStudio, HowItWorks, CvatPanel) for reference but are not routed.
+// Batch-first product UI (v5-qc), approved Claude Design handoff 1797138609-3730.
 const BatchHome = lazy(() => import('./studio/pages/BatchHome'))
 const BatchPlan = lazy(() => import('./studio/pages/BatchPlan'))
 const ImageUpload = lazy(() => import('./studio/pages/ImageUpload'))
