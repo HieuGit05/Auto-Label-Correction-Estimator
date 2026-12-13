@@ -107,3 +107,4 @@ export type CvatExport = { task_name: string; final_file: string; boxes: number;
 
 // The P5 report is large and versioned; pages read it defensively.
 export type Report = Record<string, any> // eslint-disable-line @typescript-eslint/no-explicit-any
+export type Research = Record<string, any> // eslint-disable-line @typescript-eslint/no-explicit-any

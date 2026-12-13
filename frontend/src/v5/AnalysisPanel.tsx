@@ -1,6 +1,8 @@
+import { ExternalLink } from 'lucide-react'
 import type { ReactNode } from 'react'
-import { Badge, Info } from '../components/ui'
-import { SIMULATED, decisionLabel, decisionTone, levelLabel, levelTone, number, percent, seconds, signedSeconds, subModeLabel, workflowName } from './format'
+import { Link } from 'react-router-dom'
+import { Badge, Button, Info } from '../components/ui'
+import { SIMULATED, SIMULATED_NOTE, decisionLabel, decisionTone, levelLabel, levelTone, number, percent, seconds, signedSeconds, subModeLabel, workflowName } from './format'
 import type { Analysis, Level } from './types'
 import { useV5 } from './workspace'
 
@@ -17,92 +19,110 @@ function Meter({ value, level }: { value: number | null; level: Level }) {
   return <span className="v5-meter" aria-hidden="true"><i style={{ width: `${Math.min(1, Math.max(0, value ?? 0)) * 100}%`, background: colour }} /></span>
 }
 
+function totalOperations(analysis: Analysis) {
+  const { add, delete: remove, resize, relabel } = analysis.expected_operations
+  const parts = [add, remove, resize, relabel]
+  return parts.some(value => value == null) ? null : parts.reduce<number>((sum, value) => sum + (value ?? 0), 0)
+}
+
+/** The recommended workflow in plain words (used on the analysis page and in comparisons). */
 export function DecisionSummary({ analysis }: { analysis: Analysis }) {
   const { decision } = analysis
   const reason = decision.reason
-  return <section className="v5-card v5-decision" aria-label="Recommended Workflow">
-    <p className="v5-kicker">1 · Recommended Workflow</p>
+  return <section className="v5-card v5-decision" aria-label="Phương án xử lý đề xuất">
+    <p className="v5-kicker">Phương án xử lý đề xuất</p>
     <div className="v5-decision-head">
       <Badge tone={decisionTone[decision.decision]}>{decisionLabel[decision.decision]}</Badge>
       {decision.correction_sub_mode && <Badge tone="blue">{subModeLabel[decision.correction_sub_mode]}</Badge>}
     </div>
     <p className="v5-reason">
-      J thấp nhất trong 4 workflow ({seconds(reason.chosen_objective)}); thứ hai là {workflowName(reason.runner_up_workflow)} ({seconds(reason.runner_up_objective)}),
-      chênh {seconds(reason.margin_to_runner_up, 2)}. Ước tính {number(reason.expected_prelabel_errors, 1)} lỗi pre-label trên {reason.prelabel_count} box và {number(reason.expected_add, 1)} vật bị sót.
+      ALCE ước lượng khoảng <b>{number(reason.expected_prelabel_errors, 1)}</b> lỗi trên {reason.prelabel_count} box AI
+      và <b>{number(reason.expected_add, 1)}</b> vật bị sót. Trong bốn phương án, <b>{workflowName(decision.internal_workflow)}</b> có
+      tổng chi phí thấp nhất (thời gian xử lý cộng mức phạt cho lỗi còn lại); phương án kế tiếp là {workflowName(reason.runner_up_workflow)}.
     </p>
-    <p className="v5-footnote">Policy: {decision.policy}. J = workload + λ × residual error cost.</p>
   </section>
 }
 
 export function AnalysisPanel({ analysis }: { analysis: Analysis }) {
   const { cutPoints } = useV5()
   const { effort, quality, costs, risk, expected_operations: operations } = analysis
-  const isManual = analysis.decision.decision === 'manual_annotation'
-  const quickReview = analysis.workflows.find(row => row.workflow === 'quick_review')
-  const aiOptions = analysis.workflows.filter(row => row.workflow !== 'manual')
-  const bestAi = [...aiOptions].sort((a, b) => (a.decision_objective ?? Infinity) - (b.decision_objective ?? Infinity))[0]
   const shownLevel: Level = effort.level_details[cutPoints]?.level ?? effort.level
+  const operationsTotal = totalOperations(analysis)
   return <div className="v5-analysis">
     <DecisionSummary analysis={analysis} />
-    <section className="v5-card">
+    <section className="v5-card" aria-label="Kết quả chính">
       <dl className="v5-rows">
-        <Row label="2 · Effort Score" value={<><b>{number(effort.effort_score)}</b> <Badge tone={levelTone[shownLevel]}>{levelLabel[shownLevel]}</Badge></>}
-          hint="Tỷ lệ công sửa ước tính so với gán từ đầu (0–1). Level dùng ngưỡng gốc 0,2 / 0,6; ngưỡng cal-B nằm trong phần chi tiết.">
+        <Row label="Mức độ cần chỉnh sửa" value={<Badge tone={levelTone[shownLevel]}>{levelLabel[shownLevel]}</Badge>}
+          hint="Tỷ lệ công sửa ước lượng so với gán nhãn từ đầu (thang 0–1). Ngưỡng: Trung bình từ 0,2, Cao từ 0,6.">
           <Meter value={effort.effort_score} level={shownLevel} />
-          <details className="v5-details"><summary>Ngưỡng level</summary>
-            <ul>{Object.entries(effort.level_details).map(([name, detail]) => <li key={name}>
-              <span>{name === 'original' ? 'Gốc (chính)' : 'cal-B tuned'}: Medium từ {detail.medium_from}, High từ {detail.high_from}</span>
-              <Badge tone={levelTone[detail.level]}>{levelLabel[detail.level]}</Badge>
-              {detail.cal_b_macro_f1 != null && <small>macro-F1 cal-B {detail.cal_b_macro_f1}</small>}
-            </li>)}</ul>
-          </details>
+          <small className="muted tabular">Điểm công sửa {number(effort.effort_score)} / 1</small>
         </Row>
-        <Row label="3 · PQS" value={number(quality.prediction_quality_score)} hint="Prediction Quality Score dự đoán: 1 − lỗi chuẩn hóa ước tính.">
-          <small className="muted">Severity-weighted: {number(quality.severity_quality_score)}</small>
+        <Row label="Điểm chất lượng nhãn" value={number(quality.prediction_quality_score)} hint="1 trừ tỷ lệ lỗi ước lượng của nhãn AI (1 = không lỗi)." />
+        <Row label={costs.recommended_workload_is_ai_assisted ? 'Thời gian xử lý với nhãn AI' : 'Thời gian theo phương án đề xuất'} value={seconds(costs.estimated_recommended_workload)}
+          hint="Thời gian của phương án đề xuất: tìm kiếm, kiểm tra và sửa. Ước lượng mô phỏng." />
+        <Row label="Thời gian gán nhãn từ đầu" value={seconds(costs.estimated_manual_workload)} hint="Vẽ toàn bộ box trên ảnh trống. Ước lượng mô phỏng." />
+        <Row label="Tỷ lệ tiết kiệm dự kiến" value={percent(costs.estimated_saving_rate)} hint="Phần tiết kiệm so với gán nhãn từ đầu chủ yếu đến từ việc có sẵn nhãn AI của YOLO26s. Đóng góp riêng của ALCE là lợi ích của việc chọn phương án so với luôn duyệt nhanh (xem Phân tích chuyên sâu).">
+          <small className="muted tabular">Tiết kiệm {seconds(costs.estimated_saving)} so với gán nhãn từ đầu</small>
         </Row>
-        <Row label="4 · Correction Cost" value={seconds(costs.estimated_correction_cost)} hint="Số giây của các thao tác sửa ước tính (thêm, xóa, chỉnh khung, đổi lớp)." />
-        <Row label={isManual ? '5 · Recommended Workflow Time' : '5 · AI-assisted Workload'} value={seconds(costs.estimated_recommended_workload)}
-          hint="Workload của workflow được đề xuất: tìm kiếm + xác minh + sửa.">
-          {isManual && bestAi && <small className="muted">Lựa chọn AI-assisted tốt nhất: {workflowName(bestAi.workflow)} · {seconds(bestAi.annotation_workload)} · J {seconds(bestAi.decision_objective)}</small>}
-        </Row>
-        <Row label="6 · Manual Workload" value={seconds(costs.estimated_manual_workload)} hint="Workload khi vẽ toàn bộ từ ảnh trống." />
-        <Row label="7 · Saving / Saving Rate" value={<>{seconds(costs.estimated_saving)} · {percent(costs.estimated_saving_rate)}</>} hint={analysis.disclaimers.saving} />
-        <Row label="8 · Residual / Critical Residual" value={<>{number(risk.residual_errors)} · {risk.residual_critical_errors == null ? 'không dự đoán' : number(risk.residual_critical_errors)}</>}
-          hint={'Số lỗi còn lại sau workflow được chọn. Critical residual: ' + risk.residual_critical_errors_note} />
-        <Row label="9 · ΔJ so với Always Quick Review" value={signedSeconds(costs.expected_decision_benefit_vs_quick_review == null ? null : -costs.expected_decision_benefit_vs_quick_review)}
-          hint="J của workflow được chọn trừ J của Quick Review trên ảnh này (âm = tốt hơn Quick Review)." >
-          {quickReview && <small className="muted">J Quick Review {seconds(quickReview.decision_objective)}</small>}
+        <Row label="Lỗi dự kiến còn lại" value={number(risk.residual_errors, 1)} hint="Số lỗi ước lượng vẫn còn sau khi làm theo phương án đề xuất." />
+        <Row label="Số thao tác chỉnh sửa dự kiến" value={number(operationsTotal, 1)} hint="Tổng số lần thêm, xóa, chỉnh khung và đổi lớp ước lượng nếu sửa hết lỗi.">
+          <small className="muted tabular">Thêm {number(operations.add, 1)} · Xóa {number(operations.delete, 1)} · Chỉnh khung {number(operations.resize, 1)} · Đổi lớp {number(operations.relabel, 1)}</small>
         </Row>
       </dl>
-      <p className="v5-kicker">10 · Expected operations</p>
-      <div className="v5-operations">
-        {([['ADD', operations.add], ['DEL', operations.delete], ['RSZ', operations.resize], ['RLB', operations.relabel], ['DUP', operations.duplicate]] as const).map(([name, value]) =>
-          <div key={name}><small>{name}</small><b className="tabular">{number(value, 2)}</b></div>)}
-      </div>
-      <p className="v5-footnote">Số giây: {SIMULATED}. {analysis.disclaimers.cost}</p>
+      <Button asChild variant="default"><Link to={`/cvat?image=${encodeURIComponent(analysis.image_id)}`}><ExternalLink size={15} /> Chuyển sang CVAT</Link></Button>
+      <p className="v5-footnote">{SIMULATED_NOTE}</p>
     </section>
+    <DeepAnalysis analysis={analysis} />
   </div>
+}
+
+function DeepAnalysis({ analysis }: { analysis: Analysis }) {
+  const { health } = useV5()
+  const { decision, effort, quality, costs, risk } = analysis
+  const reason = decision.reason
+  const quickReview = analysis.workflows.find(row => row.workflow === 'quick_review')
+  return <details className="v5-card v5-deep">
+    <summary><b>Phân tích chuyên sâu</b><small>tổng chi phí J, λ, chi phí sửa, bảng phương án, ngưỡng mức</small></summary>
+    <div className="v5-explain">
+      <p><b>Chi phí sửa toàn bộ lỗi</b> ({seconds(costs.estimated_correction_cost)}) là thời gian nếu sửa hết mọi lỗi ước lượng: thêm vật bị sót, xóa box thừa, chỉnh khung, đổi lớp.</p>
+      <p><b>Thời gian của phương án được chọn</b> ({seconds(costs.estimated_recommended_workload)}) gồm thời gian tìm kiếm, kiểm tra và sửa những lỗi mà phương án đó phát hiện được. Lỗi không được phát hiện vẫn còn lại ({number(risk.residual_errors, 1)} lỗi) và được tính vào J như một khoản phạt.</p>
+    </div>
+    <dl className="v5-rows">
+      <Row label="J của phương án được chọn" value={seconds(reason.chosen_objective)} hint="J = thời gian xử lý + λ × chi phí lỗi còn lại." />
+      <Row label={`Phương án kế tiếp (${workflowName(reason.runner_up_workflow)})`} value={seconds(reason.runner_up_objective)}>
+        <small className="muted">Chênh {seconds(reason.margin_to_runner_up, 2)}</small>
+      </Row>
+      <Row label="Hệ số phạt lỗi còn lại λ" value={number(health?.penalty_factor_lambda, 1)} hint={`Cố định khi khóa protocol; hồ sơ chi phí ${health?.cost_profile ?? '—'}.`} />
+      <Row label="ΔJ so với luôn duyệt nhanh" value={signedSeconds(costs.expected_decision_benefit_vs_quick_review == null ? null : -costs.expected_decision_benefit_vs_quick_review)}
+        hint="Âm nghĩa là phương án được chọn tốt hơn duyệt nhanh trên ảnh này.">
+        {quickReview && <small className="muted">J duyệt nhanh {seconds(quickReview.decision_objective)}</small>}
+      </Row>
+      <Row label="Chi phí sửa toàn bộ lỗi" value={seconds(costs.estimated_correction_cost)} />
+      <Row label="Điểm chất lượng có trọng số mức nghiêm trọng (SQS)" value={number(quality.severity_quality_score)} />
+      <Row label="Lỗi còn lại ở lớp quan trọng" value={risk.residual_critical_errors == null ? 'không dự đoán' : number(risk.residual_critical_errors)} hint="Pipeline đã khóa không dự đoán đại lượng này; giá trị thực chỉ có khi so với nhãn thật." />
+      <Row label="Ngưỡng mức (gốc / cal-B)" value={<>{Object.entries(effort.level_details).map(([name, detail]) =>
+        <Badge key={name} tone={levelTone[detail.level]}>{name === 'original' ? 'Gốc' : 'cal-B'}: {levelLabel[detail.level]}</Badge>)}</>}
+        hint="Gốc: 0,2 / 0,6 (chính). cal-B: ngưỡng chọn trên cal-B theo macro-F1, chỉ để tham khảo." />
+    </dl>
+    <WorkflowComparison analysis={analysis} />
+    <p className="v5-footnote">Chính sách: chọn phương án có J nhỏ nhất (đã khóa ở P5). Mọi số giây là {SIMULATED}.</p>
+  </details>
 }
 
 export function WorkflowComparison({ analysis }: { analysis: Analysis }) {
   const evaluation = analysis.evaluation
-  return <section className="v5-card">
-    <div className="v5-card-head"><h3>Workflow Comparison</h3><small>4 workflow nội bộ → 3 quyết định đầu ra</small></div>
-    <div className="v5-table-wrap"><table className="v5-table">
-      <thead><tr><th>Workflow</th><th>Quyết định</th><th>Search</th><th>Verify</th><th>Correct</th><th>Workload</th><th>Residual</th><th>J</th>{evaluation && <th>J thực (GT)</th>}</tr></thead>
-      <tbody>{analysis.workflows.map(row => {
-        const realized = evaluation?.workflows.find(item => item.workflow === row.workflow)
-        return <tr key={row.workflow} className={row.is_recommended ? 'selected' : ''}>
-          <td>{row.display_name}{row.is_recommended && <Badge tone="blue">Đề xuất</Badge>}</td>
-          <td>{decisionLabel[row.decision]}</td>
-          <td>{seconds(row.search_seconds)}</td><td>{seconds(row.verification_seconds)}</td><td>{seconds(row.correction_seconds)}</td>
-          <td><b>{seconds(row.annotation_workload)}</b></td><td>{number(row.residual_errors)}</td><td><b>{seconds(row.decision_objective)}</b></td>
-          {evaluation && <td>{seconds(realized?.decision_objective)}</td>}
-        </tr>
-      })}</tbody>
-    </table></div>
-    <p className="v5-footnote">Mọi cột thời gian là {SIMULATED}. Manual được giữ trong bảng dù hiếm khi được chọn.</p>
-  </section>
+  return <div className="v5-table-wrap"><table className="v5-table">
+    <thead><tr><th>Phương án</th><th>Tìm kiếm</th><th>Kiểm tra</th><th>Sửa</th><th>Thời gian</th><th>Lỗi còn lại</th><th>J</th>{evaluation && <th>J thực</th>}</tr></thead>
+    <tbody>{analysis.workflows.map(row => {
+      const realized = evaluation?.workflows.find(item => item.workflow === row.workflow)
+      return <tr key={row.workflow} className={row.is_recommended ? 'selected' : ''}>
+        <td>{workflowName(row.workflow)}{row.is_recommended && <Badge tone="blue">Đề xuất</Badge>}</td>
+        <td>{seconds(row.search_seconds)}</td><td>{seconds(row.verification_seconds)}</td><td>{seconds(row.correction_seconds)}</td>
+        <td><b>{seconds(row.annotation_workload)}</b></td><td>{number(row.residual_errors, 1)}</td><td><b>{seconds(row.decision_objective)}</b></td>
+        {evaluation && <td>{seconds(realized?.decision_objective)}</td>}
+      </tr>
+    })}</tbody>
+  </table></div>
 }
 
 export function EvaluationComparison({ analysis }: { analysis: Analysis }) {
@@ -110,35 +130,27 @@ export function EvaluationComparison({ analysis }: { analysis: Analysis }) {
   if (!evaluation) return null
   const operations = analysis.expected_operations
   const rows: [string, number | null, number | null, (value: number | null) => string][] = [
-    ['ADD', operations.add, evaluation.operations.add, value => number(value, 2)],
-    ['DEL', operations.delete, evaluation.operations.delete, value => number(value, 2)],
-    ['RSZ', operations.resize, evaluation.operations.resize, value => number(value, 2)],
-    ['RLB', operations.relabel, evaluation.operations.relabel, value => number(value, 2)],
-    ['DUP', operations.duplicate, evaluation.operations.duplicate, value => number(value, 2)],
-    ['GT objects', operations.ground_truth_objects, evaluation.operations.ground_truth_objects, value => number(value, 1)],
-    ['Effort Score', analysis.effort.effort_score, evaluation.effort.effort_score, value => number(value)],
-    ['Correction Cost', analysis.costs.estimated_correction_cost, evaluation.correction_cost, value => seconds(value)],
-    ['PQS', analysis.quality.prediction_quality_score, evaluation.prediction_quality_score, value => number(value)],
+    ['Thêm vật bị sót', operations.add, evaluation.operations.add, value => number(value, 1)],
+    ['Xóa box thừa', operations.delete, evaluation.operations.delete, value => number(value, 1)],
+    ['Chỉnh khung', operations.resize, evaluation.operations.resize, value => number(value, 1)],
+    ['Đổi lớp', operations.relabel, evaluation.operations.relabel, value => number(value, 1)],
+    ['Điểm công sửa', analysis.effort.effort_score, evaluation.effort.effort_score, value => number(value)],
+    ['Chi phí sửa toàn bộ lỗi', analysis.costs.estimated_correction_cost, evaluation.correction_cost, value => seconds(value)],
+    ['Điểm chất lượng nhãn', analysis.quality.prediction_quality_score, evaluation.prediction_quality_score, value => number(value)],
   ]
   const decision = evaluation.decision
   const sameDecision = decision.oracle_decision === analysis.decision.decision
   return <section className="v5-card v5-evaluation">
-    <div className="v5-card-head"><h3>Evaluation Mode · so với GT</h3><Badge tone="purple">GT gắn sau inference</Badge></div>
+    <div className="v5-card-head"><h3>So với nhãn thật</h3><Badge tone="purple">Chỉ gắn sau khi đã dự đoán</Badge></div>
     <div className="v5-table-wrap"><table className="v5-table">
-      <thead><tr><th></th><th>Dự đoán</th><th>Thực tế (GT)</th><th>Chênh</th></tr></thead>
-      <tbody>{rows.map(([name, predicted, observed, format]) => <tr key={name}>
-        <td>{name}</td><td>{format(predicted)}</td><td>{format(observed)}</td>
-        <td>{predicted == null || observed == null ? '—' : (predicted - observed > 0 ? '+' : '') + (predicted - observed).toFixed(2)}</td>
-      </tr>)}</tbody>
+      <thead><tr><th></th><th>Dự đoán</th><th>Thực tế</th></tr></thead>
+      <tbody>{rows.map(([name, predicted, observed, format]) => <tr key={name}><td>{name}</td><td>{format(predicted)}</td><td>{format(observed)}</td></tr>)}</tbody>
     </table></div>
     <dl className="v5-rows">
-      <Row label="Workflow đề xuất / oracle" value={<>{workflowName(decision.recommended_workflow)} / {workflowName(decision.oracle_workflow)}</>}>
+      <Row label="Đề xuất / tốt nhất theo nhãn thật" value={<>{workflowName(decision.recommended_workflow)} / {workflowName(decision.oracle_workflow)}</>}>
         <Badge tone={sameDecision ? 'green' : 'amber'}>{sameDecision ? 'Cùng quyết định' : 'Khác quyết định'}</Badge>
       </Row>
-      <Row label="Regret (J thực)" value={seconds(decision.regret, 2)} hint="J thực của workflow đề xuất trừ J thực của oracle (oracle dùng cờ hoàn hảo nên là cận dưới)." />
-      <Row label="Critical residual thực" value={number(decision.realized_residual_critical_errors_recommended)} />
-      <Row label="Nhóm challenge" value={evaluation.challenge_groups.length ? evaluation.challenge_groups.join(', ') : '—'} />
+      <Row label="Mức thiệt so với lựa chọn tốt nhất" value={seconds(decision.regret, 2)} hint="J thực của phương án đề xuất trừ J thực của oracle (oracle dùng nhãn thật nên là cận dưới)." />
     </dl>
-    <p className="v5-footnote">Nguồn: {evaluation.source}. Phần inference ở trên không đổi khi bật Evaluation.</p>
   </section>
 }

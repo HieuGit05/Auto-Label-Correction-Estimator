@@ -6,12 +6,12 @@ import { useV5 } from './workspace'
 import { SIMULATED } from './format'
 
 export const links = [
-  { to: '/analysis', name: 'Annotation Analysis', icon: Focus },
-  { to: '/demo-cases', name: 'Demo Cases', icon: Images },
-  { to: '/experiments', name: 'Experiments', icon: ChartNoAxesCombined },
-  { to: '/cvat', name: 'CVAT Tasks', icon: Plug },
-  { to: '/architecture', name: 'Architecture', icon: Network },
-  { to: '/settings', name: 'Settings', icon: Settings },
+  { to: '/analysis', name: 'Phân tích ảnh', icon: Focus },
+  { to: '/demo-cases', name: 'Ảnh thử nghiệm', icon: Images },
+  { to: '/experiments', name: 'Kết quả nghiên cứu', icon: ChartNoAxesCombined },
+  { to: '/cvat', name: 'Công việc gán nhãn', icon: Plug },
+  { to: '/architecture', name: 'Kiến trúc hệ thống', icon: Network },
+  { to: '/settings', name: 'Cài đặt', icon: Settings },
 ]
 const apiStatus = { connected: 'API V5 đã kết nối', checking: 'Đang kiểm tra API', offline: 'API mất kết nối' }
 
@@ -27,9 +27,9 @@ export function V5Shell() {
     <a href="#main" className="skip-link">Đến nội dung chính</a>
     {mobile && <button className="mobile-overlay" aria-label="Đóng menu" onClick={() => setMobile(false)} />}
     <aside className="sidebar">
-      <NavLink to="/analysis" className="brand" title="Auto-Label Correction Estimator"><span className="brand-icon"><ScanLine size={23} /></span><span className="brand-copy"><strong>ALCE<span>.</span></strong><small>Annotation Intelligence</small></span></NavLink>
+      <NavLink to="/analysis" className="brand" title="Auto-Label Correction Estimator"><span className="brand-icon"><ScanLine size={23} /></span><span className="brand-copy"><strong>ALCE<span>.</span></strong><small>Ước lượng công sửa nhãn</small></span></NavLink>
       <div className="nav-group">
-        <p className="nav-label">WORKSPACE V5</p>
+        <p className="nav-label">ALCE V5</p>
         <nav aria-label="Điều hướng chính">{links.map(({ to, name, icon: Icon }) => <NavLink key={to} to={to} title={name}><Icon size={18} /><span>{name}</span></NavLink>)}</nav>
       </div>
       <div className="sidebar-bottom">
@@ -44,7 +44,7 @@ export function V5Shell() {
         </div>
         <div className="top-meta">
           <span className="meta-tag" title="Bộ dữ liệu nghiên cứu"><Box size={14} /> BDD100K</span>
-          <span className="meta-tag model-tag" title={health ? `Locked P5 pipeline · detector ${health.detector_version} · manifest ${health.manifest_git_commit}` : 'Chưa tải mô hình'}>{health ? `V5 · ${health.detector_version.slice(0, 8)}` : '—'}</span>
+          <span className="meta-tag model-tag" title={health ? `Pipeline đã khóa ở P5 · detector ${health.detector_version} · manifest ${health.manifest_git_commit}` : 'Chưa tải mô hình'}>{health ? `V5 · ${health.detector_version.slice(0, 8)}` : '—'}</span>
           <span className="connection"><i className={healthState} />{apiStatus[healthState]}</span>
           <div className="theme-switch" role="group" aria-label="Giao diện sáng hoặc tối">
             <button type="button" aria-pressed={theme === 'light'} onClick={() => setTheme('light')}><Sun size={15} aria-hidden="true" /> Sáng</button>
@@ -56,13 +56,13 @@ export function V5Shell() {
         {healthState !== 'connected' && <section className="panel connection-notice" aria-label="Kết nối máy chủ">
           <div>
             <h2>{healthState === 'checking' ? 'Đang kiểm tra API V5' : 'Không kết nối được API V5'}</h2>
-            <p>{healthState === 'checking' ? 'Máy chủ cần khoảng 15 giây để kiểm hash 24 artifact và nạp pipeline đã khóa.' : 'Khởi động bằng lệnh alce v5-serve rồi thử lại.'}</p>
+            <p>{healthState === 'checking' ? 'Máy chủ cần khoảng 15 giây để kiểm tra các file mô hình và nạp pipeline.' : 'Khởi động máy chủ bằng lệnh alce v5-serve rồi thử lại.'}</p>
           </div>
           <Button onClick={retryHealth} disabled={healthRefreshing}><RotateCw size={15} /> {healthRefreshing ? 'Đang kết nối…' : 'Thử kết nối lại'}</Button>
         </section>}
         {healthState === 'connected' && <Outlet />}
       </main>
-      <footer className="footer"><span><Activity size={14} /> Locked P5 pipeline · không train lại, không đổi ngưỡng</span><span>Mọi số giây là {SIMULATED}, không phải thời gian đo thật</span></footer>
+      <footer className="footer"><span><Activity size={14} /> Pipeline đã khóa ở P5 · không train lại, không đổi ngưỡng</span><span>Mọi số giây là {SIMULATED}, không phải thời gian đo thật</span></footer>
     </div>
   </div>
 }
