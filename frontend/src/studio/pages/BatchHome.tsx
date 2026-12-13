@@ -1,88 +1,88 @@
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { ChevronRight, Loader2, Sparkles, X } from 'lucide-react'
-import { useEffect, useMemo, useState } from 'react'
+import { useMutation, useQueries, useQuery, useQueryClient } from '@tanstack/react-query'
+import { useRef, useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
 import { api } from '../api'
 import { useStudio } from '../context'
-import { percent, seconds } from '../format'
+import { decisionName, fixed, secondsValue } from '../format'
+import { DECISION_COLOR, DECISION_ORDER, DropZone, Mark, Problem, Skeleton, Spinner, TargetBlock, imageFiles } from '../kit'
 import type { BatchView } from '../types'
-import { Dropzone, ImageTile, Problem, Skeleton } from '../ui'
 
-// Demo scope only; the server enforces the configured limit (configs/v5/product.yaml).
-const DEMO_BATCH_LIMIT = 10
-const date = new Intl.DateTimeFormat('vi-VN', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' })
+// Demo scope; the server enforces the configured limit (configs/v5/product.yaml) and returns a readable error.
+const BATCH_LIMIT = 10
 
 export default function BatchHome() {
-  const { target } = useStudio()
+  const { target, setTarget } = useStudio()
   const navigate = useNavigate()
   const cache = useQueryClient()
-  const [files, setFiles] = useState<File[]>([])
-  const previews = useMemo(() => files.map(file => URL.createObjectURL(file)), [files])
-  useEffect(() => () => previews.forEach(URL.revokeObjectURL), [previews])
-  const batches = useQuery({ queryKey: ['batches'], queryFn: api.batches })
-  const cases = useQuery({ queryKey: ['cases', true], queryFn: () => api.cases(true) })
+  const fileInput = useRef<HTMLInputElement>(null)
+  const folderInput = useRef<HTMLInputElement>(null)
+  const [tooMany, setTooMany] = useState(0)
   const open = (view: BatchView) => {
     cache.setQueryData(['batch', view.batch.batch_id, target], view)
     void cache.invalidateQueries({ queryKey: ['batches'] })
     navigate(`/batch/${view.batch.batch_id}`)
   }
-  const upload = useMutation({ mutationFn: () => api.uploadBatch(files, `Lô ${files.length} ảnh`), onSuccess: open })
+  const upload = useMutation({ mutationFn: (files: File[]) => api.uploadBatch(files, `Lô ${files.length} ảnh`), onSuccess: open })
   const sample = useMutation({ mutationFn: () => api.sampleBatch(undefined, 'Lô mẫu BDD100K'), onSuccess: open })
   const busy = upload.isPending || sample.isPending
   const error = upload.error ?? sample.error
+  const send = (files: File[]) => {
+    setTooMany(0)
+    if (!files.length) return
+    if (files.length > BATCH_LIMIT) { setTooMany(files.length); return }
+    upload.mutate(files)
+  }
 
-  return <div className="st-page">
-    <h1 className="st-title" style={{ marginBottom: 6 }}>Lập kế hoạch gán nhãn cho một lô ảnh</h1>
-    <p className="st-muted" style={{ marginBottom: 24, maxWidth: 640 }}>ALCE ước tính lỗi của nhãn AI trên từng ảnh, rồi chọn cách xử lý rẻ nhất để cả lô đạt mục tiêu lỗi.</p>
+  const batches = useQuery({ queryKey: ['batches'], queryFn: api.batches })
+  const recent = [...(batches.data?.items ?? [])].sort((a, b) => b.created_at - a.created_at)
+  const plans = useQueries({ queries: recent.map(batch => ({ queryKey: ['batch', batch.batch_id, target], queryFn: () => api.batch(batch.batch_id, target) })) })
 
-    <div className="st-split">
-      <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
-        {files.length === 0
-          ? <Dropzone multiple disabled={busy} onFiles={picked => setFiles(picked.slice(0, DEMO_BATCH_LIMIT))} title="Thả ảnh vào đây" hint={`Tối đa ${DEMO_BATCH_LIMIT} ảnh JPG/PNG trong bản demo`} />
-          : <div className="st-panel" style={{ padding: 20 }}>
-            <div className="st-row" style={{ marginBottom: 14 }}>
-              <strong style={{ fontSize: 18 }}>{files.length} ảnh</strong>
-              <span className="st-spacer" />
-              <button type="button" className="st-button ghost small" onClick={() => setFiles([])} disabled={busy}><X size={15} /> Bỏ chọn</button>
-            </div>
-            <div className="st-files">{previews.map((url, index) => <img key={url} src={url} alt={files[index].name} className="st-thumb-mini" />)}</div>
-            <button type="button" className="st-button" style={{ marginTop: 18, width: '100%' }} onClick={() => upload.mutate()} disabled={busy}>
-              {upload.isPending ? <><Loader2 size={17} className="st-spin" /> Đang phân tích…</> : `Lập kế hoạch cho ${files.length} ảnh`}
-            </button>
-          </div>}
-        <div className="st-row">
-          <span className="st-muted">Chưa có ảnh?</span>
-          <button type="button" className="st-button ghost small" onClick={() => sample.mutate()} disabled={busy}>
-            {sample.isPending ? <Loader2 size={15} className="st-spin" /> : <Sparkles size={15} />} Dùng {DEMO_BATCH_LIMIT} ảnh mẫu BDD100K
-          </button>
-        </div>
+  return <main style={{ flex: 1, minWidth: 0, boxSizing: 'border-box', padding: '40px 48px 56px' }}>
+    <div style={{ maxWidth: 1040, margin: '0 auto', display: 'flex', flexDirection: 'column', gap: 40 }}>
+      <h1 className="t-page">Lô ảnh</h1>
+
+      <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+        <DropZone label="Tạo lô mới" title="Kéo ảnh hoặc thư mục vào đây" hint={`JPG hoặc PNG, tối đa ${BATCH_LIMIT} ảnh mỗi lô`} onFiles={send} disabled={busy}
+          side={<TargetBlock value={target} onChange={setTarget} />}>
+          <button type="button" className="btn btn-p" disabled={busy} onClick={() => fileInput.current?.click()}>
+            {upload.isPending && <Spinner />}{upload.isPending ? 'Đang phân tích…' : 'Chọn ảnh'}</button>
+          <button type="button" className="btn btn-s" disabled={busy} onClick={() => folderInput.current?.click()}>Chọn thư mục</button>
+          <button type="button" className="btn" disabled={busy} style={{ color: 'var(--t2)' }} onClick={() => sample.mutate()}>
+            {sample.isPending && <Spinner />}Dùng {BATCH_LIMIT} ảnh mẫu</button>
+          <input ref={fileInput} type="file" accept="image/jpeg,image/png" multiple hidden onChange={event => { send(imageFiles(event.target.files)); event.target.value = '' }} />
+          <input ref={folderInput} type="file" hidden multiple onChange={event => { send(imageFiles(event.target.files)); event.target.value = '' }}
+            {...{ webkitdirectory: '' }} />
+        </DropZone>
+        {tooMany > 0 && <Problem title={`Đã chọn ${tooMany} ảnh`} message={`Mỗi lô tối đa ${BATCH_LIMIT} ảnh. Hãy chọn ít ảnh hơn.`} />}
         {error && <Problem title="Không lập được kế hoạch" message={error.message} />}
       </div>
 
-      <section aria-labelledby="recent" className="st-panel" style={{ padding: '18px 20px' }}>
-        <h2 id="recent" className="st-heading" style={{ marginBottom: 8 }}>Lô gần đây</h2>
-        {batches.isPending ? <Skeleton height={180} /> : batches.error ? <Problem title="Không tải được danh sách lô" message={batches.error.message} retry={() => void batches.refetch()} />
-          : batches.data.items.length === 0 ? <p className="st-muted" style={{ paddingTop: 12 }}>Chưa có lô nào.</p>
-          : <nav className="st-list">{[...batches.data.items].sort((a, b) => b.created_at - a.created_at).map(batch => <Link key={batch.batch_id} to={`/batch/${batch.batch_id}`}>
-            <div style={{ flex: 1, minWidth: 0 }}><div className="title">{batch.name}</div><div className="meta">{batch.image_ids.length} ảnh · {date.format(batch.created_at * 1000)}</div></div>
-            <ChevronRight size={18} className="st-dim" />
-          </Link>)}</nav>}
+      <section aria-labelledby="recent" style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+        <h2 id="recent" className="t-h" style={{ marginBottom: 4 }}>Gần đây</h2>
+        {batches.isPending ? <Skeleton height={136} />
+          : batches.error ? <Problem title="Không tải được danh sách lô" message={batches.error.message} retry={() => void batches.refetch()} />
+          : recent.length === 0 ? <p className="t-c">Chưa có lô nào. Kéo ảnh vào ô phía trên để tạo lô đầu tiên.</p>
+          : <>
+            <div className="row t-c" style={{ height: 32 }}><span>Lô</span><span style={{ textAlign: 'right' }}>Ảnh</span><span style={{ textAlign: 'right' }}>Công sức</span><span>Lỗi nhãn</span><span>Quyết định</span></div>
+            {recent.map((batch, index) => {
+              const plan = plans[index]?.data?.plan
+              return <Link key={batch.batch_id} className="row" to={`/batch/${batch.batch_id}`} style={{ borderTop: '1px solid var(--line)' }}>
+                <span style={{ display: 'flex', alignItems: 'center', gap: 12, minWidth: 0 }}>
+                  {batch.image_ids[0] ? <img src={api.imageUrl(batch.image_ids[0])} alt="" style={{ width: 64, height: 36, objectFit: 'cover', borderRadius: 4, flex: 'none' }} /> : <span style={{ width: 64, height: 36, borderRadius: 4, background: 'var(--raised)', flex: 'none' }} />}
+                  <span className="nw" style={{ fontSize: 14, fontWeight: 500, overflow: 'hidden', textOverflow: 'ellipsis' }} title={batch.name}>{batch.name}</span>
+                </span>
+                <span className="nw" style={{ textAlign: 'right' }}>{batch.image_ids.length}</span>
+                {plan ? <>
+                  <span className="nw" style={{ textAlign: 'right', fontWeight: 500 }}>{secondsValue(plan.proposed?.total_workload)} s</span>
+                  <span className="nw"><span style={{ color: 'var(--t2)' }}>{fixed(plan.unreviewed_weighted_error_rate * 100)}% →</span> <strong>{fixed((plan.proposed?.weighted_error_rate ?? NaN) * 100)}%</strong></span>
+                  <span className="nw" style={{ display: 'flex', gap: 16 }}>{DECISION_ORDER.filter(decision => plan.decision_counts[decision]).map(decision =>
+                    <span key={decision} style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}><Mark color={DECISION_COLOR[decision]} />{decisionName[decision]} {plan.decision_counts[decision]}</span>)}</span>
+                </> : plans[index]?.error ? <span className="t-c" style={{ gridColumn: 'span 3' }}>Không tải được kế hoạch</span>
+                  : <><Skeleton height={14} /><Skeleton height={14} /><Skeleton height={14} /></>}
+              </Link>
+            })}
+          </>}
       </section>
     </div>
-
-    <section className="st-section" aria-labelledby="cases">
-      <h2 id="cases" className="st-heading" style={{ marginBottom: 14 }}>Ảnh tiêu biểu theo quyết định</h2>
-      {cases.isPending ? <Skeleton height={220} /> : cases.error ? <Problem title="Không tải được ảnh tiêu biểu" message={cases.error.message} /> : <>
-        <div className="st-gallery">{cases.data.representative.map(item => <ImageTile key={item.image_id} imageId={item.image_id} imageUrl={api.imageUrl(item.image_id)}
-          decision={item.decision} to={`/image/${item.image_id}`}
-          primary={<><span className="st-muted">{item.rule.includes('0.9') ? 'Ca nặng (phân vị 90)' : 'Ca điển hình (trung vị)'}</span><b>{seconds(item.predicted_workload)}</b></>} />)}</div>
-        {cases.data.mispredicted && cases.data.mispredicted.length > 0 && <details className="st-details" style={{ marginTop: 24 }}>
-          <summary><ChevronRight size={17} /> Ca ALCE đoán sai <span className="st-pill truth">theo nhãn chuẩn, chỉ để đánh giá</span></summary>
-          <div className="st-gallery">{cases.data.mispredicted.map(item => <ImageTile key={item.image_id} imageId={item.image_id} imageUrl={api.imageUrl(item.image_id)}
-            decision={item.decision} to={`/image/${item.image_id}?evaluation=1`}
-            primary={<><span className="st-muted">Dự đoán {percent(item.predicted_weighted_error_rate)}</span><b>Thực tế {percent(item.realized_weighted_error_rate)}</b></>} />)}</div>
-        </details>}
-      </>}
-    </section>
-  </div>
+  </main>
 }

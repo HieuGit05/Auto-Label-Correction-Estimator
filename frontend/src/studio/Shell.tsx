@@ -1,33 +1,47 @@
-import { FlaskConical, Images, Moon, ScanEye, ScanSearch, Sun } from 'lucide-react'
-import { NavLink, Outlet } from 'react-router-dom'
+import { useQuery } from '@tanstack/react-query'
+import { Link, Outlet, useLocation } from 'react-router-dom'
+import { api } from './api'
 import { useStudio } from './context'
-import { Problem } from './ui'
-import './studio.css'
+import { Problem } from './kit'
+import './alce.css'
 
-const links = [
-  { to: '/', label: 'Lô ảnh', icon: Images, end: true },
-  { to: '/image', label: 'Phân tích ảnh', icon: ScanSearch },
-  { to: '/research', label: 'Nghiên cứu', icon: FlaskConical },
+const items = [
+  { to: '/', label: 'Lô ảnh', match: (path: string) => path === '/' || path.startsWith('/batch'),
+    icon: <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><rect x="3" y="7" width="14" height="14" rx="2" /><path d="M7 3h12a2 2 0 0 1 2 2v12" /></svg> },
+  { to: '/image', label: 'Phân tích', match: (path: string) => path.startsWith('/image'),
+    icon: <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" aria-hidden="true"><path d="M3 8V5a2 2 0 0 1 2-2h3M16 3h3a2 2 0 0 1 2 2v3M21 16v3a2 2 0 0 1-2 2h-3M8 21H5a2 2 0 0 1-2-2v-3" /><rect x="8" y="8" width="8" height="8" rx="1" /></svg> },
+  { to: '/research', label: 'Nghiên cứu', match: (path: string) => path.startsWith('/research'),
+    icon: <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" aria-hidden="true"><path d="M4 20V10M10 20V4M16 20v-7M22 20H2" /></svg> },
 ]
 
+/** CVAT connection state for the rail: writable sandbox, read-only, or not connected. */
+function CvatState() {
+  const status = useQuery({ queryKey: ['cvat-status'], queryFn: api.cvatStatus, staleTime: 60_000, retry: false })
+  const data = status.data
+  const [color, title] = status.isPending ? ['var(--line2)', 'Đang kiểm tra CVAT']
+    : !data?.connected ? ['var(--t3)', 'CVAT chưa kết nối' + (data?.error ? `: ${data.error}` : '')]
+    : data.writes_enabled ? ['var(--ok)', `CVAT có quyền ghi vào ${data.sandbox_project ?? 'sandbox'}`]
+    : ['var(--warn)', 'CVAT đang ở chế độ chỉ đọc']
+  return <span title={title} role="status" aria-label={title} style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 6, fontSize: 12, lineHeight: '16px', color: 'var(--t2)' }}>
+    <span style={{ width: 8, height: 8, borderRadius: '50%', background: color }} />CVAT
+  </span>
+}
+
 export function StudioShell() {
-  const { theme, setTheme, online, retry, health } = useStudio()
-  return <div className="st-app">
-    <header className="st-top">
-      <NavLink to="/" className="st-brand" aria-label="ALCE, về trang lô ảnh"><ScanEye size={22} aria-hidden="true" />ALCE</NavLink>
-      <nav className="st-nav" aria-label="Chính">
-        {links.map(({ to, label, icon: Icon, end }) => <NavLink key={to} to={to} end={end}><Icon size={17} aria-hidden="true" /><span>{label}</span></NavLink>)}
-      </nav>
-      <div className="st-top-right">
-        <span className="st-status" data-state={online} title={health?.decision_protocol?.version}>
-          <i /><span>{online === 'connected' ? 'Đã kết nối' : online === 'checking' ? 'Đang kết nối' : 'Mất kết nối'}</span>
-        </span>
-        <button type="button" className="st-icon-button" onClick={() => setTheme(theme === 'dark' ? 'light' : 'dark')} aria-label={theme === 'dark' ? 'Chuyển giao diện sáng' : 'Chuyển giao diện tối'}>
-          {theme === 'dark' ? <Sun size={17} /> : <Moon size={17} />}
-        </button>
-      </div>
-    </header>
-    {online === 'offline' && <div className="st-offline"><Problem title="Không kết nối được máy chủ ALCE" message="Chạy alce v5-serve rồi thử lại." retry={retry} /></div>}
-    <main id="main"><Outlet /></main>
+  const { online, retry } = useStudio()
+  const { pathname } = useLocation()
+  return <div className="app">
+    <nav className="rail" aria-label="Điều hướng chính">
+      <Link to="/" aria-label="ALCE" style={{ display: 'flex', padding: '6px 0 14px' }}>
+        <svg width="22" height="22" viewBox="0 0 20 20" fill="none" aria-hidden="true"><path d="M2 7V2h5M13 2h5v5M18 13v5h-5M7 18H2v-5" stroke="#eceef1" strokeWidth="2" /><circle cx="12.5" cy="7.5" r="2.5" fill="#49d3f2" /></svg>
+      </Link>
+      {items.map(item => <Link key={item.to} className="ri" to={item.to} aria-current={item.match(pathname) ? 'page' : undefined}>{item.icon}{item.label}</Link>)}
+      <div style={{ flex: 1 }} />
+      <CvatState />
+    </nav>
+    <div style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column' }}>
+      {online === 'offline' && <div style={{ padding: '16px 48px 0' }}><Problem title="Không kết nối được máy chủ ALCE" message="Chạy alce v5-serve rồi thử lại." retry={retry} /></div>}
+      <Outlet />
+    </div>
   </div>
 }
