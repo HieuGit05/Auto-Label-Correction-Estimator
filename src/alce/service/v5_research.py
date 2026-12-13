@@ -20,6 +20,9 @@ import csv
 import json
 from pathlib import Path
 
+import numpy as np
+import pandas as pd
+
 VERSION = "v5-research-evidence-1"
 DECISION_POLICIES = (
     "always_quick_review",
@@ -305,6 +308,96 @@ def quality_constrained_section(final: dict | None, feasibility: dict | None) ->
     }
 
 
+def decision_calibration(
+    per_image: pd.DataFrame | None, targets=("0.1", "0.05", "0.02")
+) -> dict | None:
+    """Predicted vs realized (GT-simulated) weighted error rate and workload of the locked v5-qc
+    choice on final_test, in 10 groups of images ordered by the predicted error rate. Rates are
+    pooled inside a group (residual sum / object sum), as in the protocol."""
+    if per_image is None:
+        return None
+    objects_true = per_image["realized_weighted_objects"].to_numpy(float)
+    objects_predicted = per_image["qc__predicted_weighted_objects"].to_numpy(float)
+    result = {}
+    for target in targets:
+        prefix = f"qc__{target}__"
+        if prefix + "realized_workload" not in per_image:
+            continue
+        order = np.argsort(per_image[prefix + "predicted_weighted_error_rate"].to_numpy(float))
+        groups = []
+        for chunk in np.array_split(order, 10):
+            predicted_residual = per_image[prefix + "predicted_weighted_residual"].to_numpy(float)[
+                chunk
+            ]
+            realized_residual = per_image[prefix + "realized_weighted_residual"].to_numpy(float)[
+                chunk
+            ]
+            groups.append(
+                {
+                    "images": int(len(chunk)),
+                    "predicted_weighted_error_rate": float(
+                        predicted_residual.sum() / max(objects_predicted[chunk].sum(), 1e-12)
+                    ),
+                    "realized_weighted_error_rate": float(
+                        realized_residual.sum() / max(objects_true[chunk].sum(), 1e-12)
+                    ),
+                    "predicted_mean_workload": float(
+                        per_image[prefix + "predicted_workload"].to_numpy(float)[chunk].mean()
+                    ),
+                    "realized_mean_workload": float(
+                        per_image[prefix + "realized_workload"].to_numpy(float)[chunk].mean()
+                    ),
+                }
+            )
+        with np.errstate(divide="ignore", invalid="ignore"):
+            per_image_rate = per_image[prefix + "realized_weighted_residual"] / objects_true
+        per_image_rate = per_image_rate[np.isfinite(per_image_rate)]
+        result[target] = {
+            "groups": groups,
+            "realized_per_image_rate_quantiles": {
+                str(q): float(per_image_rate.quantile(q)) for q in (0.25, 0.5, 0.75, 0.9)
+            },
+        }
+    return {
+        "split": "final_test",
+        "realized_is": "GT errors with the simulated workflow model, not measured annotation",
+        "targets": result,
+    }
+
+
+def effort_density(per_image: pd.DataFrame | None, bins: int = 20) -> dict | None:
+    """2D histogram of predicted vs observed Effort Score on final_test (P5, read-only)."""
+    if per_image is None or "observed_effort_score" not in per_image:
+        return None
+    observed = per_image["observed_effort_score"].to_numpy(float)
+    predicted = per_image["predicted_effort_score"].to_numpy(float)
+    keep = np.isfinite(observed) & np.isfinite(predicted)
+    edges = np.linspace(0.0, 1.0, bins + 1)
+    counts, _, _ = np.histogram2d(
+        np.clip(observed[keep], 0, 1), np.clip(predicted[keep], 0, 1), bins=[edges, edges]
+    )
+    return {"split": "final_test", "edges": edges.tolist(), "counts": counts.astype(int).tolist()}
+
+
+def equal_quality_section(review: dict | None) -> dict | None:
+    """Exploratory review (estimator_val): workload to reach the same quality."""
+    if review is None:
+        return None
+    return {
+        "exploratory": True,
+        "split": review.get("split"),
+        "frontier": review.get("frontier"),
+        "pooled_saving_uniform_review_vs_manual": review.get(
+            "pooled_saving_at_equal_quality_uniform_review_vs_manual"
+        ),
+        "per_image": review.get("per_image_relative_effort_uniform_review_over_manual"),
+    }
+
+
+def _read_parquet(path: Path) -> pd.DataFrame | None:
+    return pd.read_parquet(path) if path.exists() else None
+
+
 def research_evidence(experiments: Path, models: Path) -> dict:
     """The six evidence sections of the research page, read from the stored artifacts."""
     experiments, models = Path(experiments), Path(models)
@@ -334,6 +427,15 @@ def research_evidence(experiments: Path, models: Path) -> dict:
         "quality_constrained": quality_constrained_section(
             _read_json(experiments / "v5" / "qc_final" / "final_report.json"),
             _read_json(experiments / "v5" / "qc" / "feasibility.json"),
+        ),
+        "decision_calibration": decision_calibration(
+            _read_parquet(experiments / "v5" / "qc_final" / "per_image_final_test.parquet")
+        ),
+        "effort_density": effort_density(
+            _read_parquet(experiments / "v5" / "p5" / "per_image_final_test.parquet")
+        ),
+        "equal_quality": equal_quality_section(
+            _read_json(experiments / "v5" / "review" / "equal_quality.json")
         ),
         "cost_label": "simulated annotation cost estimate",
     }

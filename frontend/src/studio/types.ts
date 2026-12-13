@@ -18,11 +18,18 @@ export type QcTarget = {
   predicted_weighted_error_rate: number; region_keys_to_check: number[]
   manual_option_predicted_workload: number; manual_option_predicted_weighted_residual_errors: number
   fixed_predicted_workload: number | null; manual_only_predicted_workload: number | null
+  multiplier?: number; alternatives?: { assisted?: QcPoint; manual?: QcPoint }
+}
+export type QcPoint = {
+  option: number; decision: Decision; family: Family; search_seconds: number; box_check_seconds: number
+  regions_checked: number; seconds_per_region: number
+  predicted_workload: number; predicted_weighted_residual_errors: number; predicted_weighted_error_rate: number
 }
 export type QcBlock = {
   protocol: string; primary_target_weighted_error_rate: number; cost_label: string
   predicted_weighted_objects: number; predicted_unreviewed_weighted_errors: number | null
   targets: QcTarget[]; note: string
+  frontier?: { assisted: QcPoint[]; manual: QcPoint[] } | null
 }
 export type QcEvaluation = {
   source: string; realized_weighted_objects: number

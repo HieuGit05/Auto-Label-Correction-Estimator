@@ -15,8 +15,8 @@ const DECISIONS: Decision[] = ['quick_review', 'correction', 'manual_annotation'
 
 export default function HowItWorks() {
   const { health } = useStudio()
-  return <>
-    <div className="st-page-head"><div><h1>Cách ALCE hoạt động</h1></div></div>
+  return <div className="st-page" style={{ maxWidth: 1100 }}>
+    <h1 className="st-title" style={{ marginBottom: 24 }}>Cách ALCE hoạt động</h1>
     <div className="st-pipeline">{STAGES.map(({ icon: Icon, title, text }, index) => <div key={title} style={{ ['--delay' as string]: `${index * 60}ms` }}>
       <Icon size={22} aria-hidden="true" /><h3>{title}</h3><p>{text}</p>
     </div>)}</div>
@@ -48,5 +48,5 @@ export default function HowItWorks() {
         </dl></div>
       </details>}
     </section>
-  </>
+  </div>
 }

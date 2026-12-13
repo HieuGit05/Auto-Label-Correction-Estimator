@@ -179,3 +179,39 @@ def test_batch_plan_pools_errors_and_sums_the_per_image_decisions(stub_values):
     assert sum(plan["decision_counts"].values()) == 3
     with pytest.raises(KeyError):
         protocol_module.batch_plan(rebuilt, PROTOCOL, "0.5")
+
+
+def test_pareto_front_keeps_only_undominated_evaluated_options():
+    workload = np.array([10.0, 20.0, 15.0, 30.0, 20.0, 40.0])
+    residual = np.array([5.0, 2.0, 5.0, 2.0, 1.0, 0.5])
+    front = protocol_module.pareto_front(workload, residual, np.arange(6))
+    assert front == [0, 4, 5]
+    # restricted to a group, only that group's options appear
+    assert protocol_module.pareto_front(workload, residual, np.array([1, 3])) == [1]
+
+
+def test_payload_frontier_contains_the_chosen_option_and_both_alternatives(stub_values):
+    frame = protocol_module.decision_frame(
+        SimpleNamespace(parameters=None), PROTOCOL, {}, PREDICTION, ["i0", "i1", "i2"]
+    )
+    for column, image_id in enumerate(("i0", "i1", "i2")):
+        block = protocol_module.payload_block(PROTOCOL, frame.loc[image_id])
+        front = block["frontier"]
+        assert {p["family"] for p in front["manual"]} == {"manual"}
+        assert "manual" not in {p["family"] for p in front["assisted"]}
+        options = {p["option"] for p in front["assisted"] + front["manual"]}
+        for item in block["targets"]:
+            # the argmin of workload + mu x residual is always an undominated option
+            assert (
+                frame.loc[image_id, f"qc__{item['target_weighted_error_rate']}__option"]
+                in {o for o in options}
+                or item["target_weighted_error_rate"] == 0.1
+            )
+            assisted, manual = item["alternatives"]["assisted"], item["alternatives"]["manual"]
+            assert assisted["family"] != "manual" and manual["family"] == "manual"
+            assert assisted["predicted_workload"] == pytest.approx(
+                WORKLOAD[assisted["option"], column]
+            )
+            assert assisted["predicted_weighted_error_rate"] == pytest.approx(
+                RESIDUAL[assisted["option"], column] / OBJECTS[column], abs=1e-6
+            )

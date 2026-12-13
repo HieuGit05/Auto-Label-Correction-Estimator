@@ -1,7 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Check, ChevronRight, Download, ExternalLink, Loader2, Lock, Send } from 'lucide-react'
 import { api } from '../api'
-import { duration, percent } from '../format'
+import { percent, seconds } from '../format'
 import { DecisionChip, Problem, Skeleton } from '../ui'
 
 const stateName: Record<string, string> = { new: 'chưa mở', 'in progress': 'đang làm', completed: 'xong', rejected: 'bị trả lại' }
@@ -45,15 +45,15 @@ export function CvatPanel({ batchId, target }: { batchId: string; target: string
       <div><table className="st-table">
         <thead><tr><th>Ảnh</th><th>Cách xử lý</th><th className="num">Thời gian</th><th className="num">Lỗi còn lại</th></tr></thead>
         <tbody>{tasks.flatMap(task => task.images.map(image => <tr key={image.frame_name}>
-          <td style={{ fontFamily: 'ui-monospace, monospace', fontSize: 13 }}>{image.image_id}</td>
+          <td style={{ fontSize: 13, fontVariantNumeric: 'tabular-nums' }}>{image.image_id}</td>
           <td>{image.guidance.alce_option}</td>
-          <td className="num">{duration(Number(image.guidance.alce_predicted_seconds))}</td>
+          <td className="num">{seconds(Number(image.guidance.alce_predicted_seconds))}</td>
           <td className="num">{percent(Number(image.guidance.alce_predicted_error_rate))}</td>
         </tr>))}</tbody>
       </table></div>
     </details>
 
-    <div className="st-row" style={{ padding: 16, borderTop: '1px solid var(--st-line)' }}>
+    <div className="st-row" style={{ padding: 16, borderTop: '1px solid var(--line)' }}>
       {writable
         ? <button type="button" className="st-button" onClick={() => create.mutate()} disabled={create.isPending || created === tasks.length}>
           {create.isPending ? <Loader2 size={16} className="st-spin" /> : created === tasks.length ? <Check size={16} /> : <Send size={16} />}

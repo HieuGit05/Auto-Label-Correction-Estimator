@@ -1,21 +1,26 @@
 import { Maximize2, Minimize2, Minus, Plus, Scan } from 'lucide-react'
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
-import type { Analysis, Xyxy } from './types'
+import type { Analysis, BoxEstimate, Xyxy } from './types'
+import { fixed, percent } from './format'
 
 export type Selection = { kind: 'box' | 'region' | 'candidate' | 'truth'; id: number } | null
-export type Overlays = { boxes: boolean; regions: 'plan' | 'all' | 'none'; candidates: boolean; heatmap: boolean; truth: boolean; labels: boolean }
-export const defaultOverlays: Overlays = { boxes: true, regions: 'plan', candidates: false, heatmap: false, truth: true, labels: false }
+export type ErrorKind = 'delete' | 'resize' | 'relabel' | 'missing'
+export type Overlays = { boxes: boolean; regions: 'plan' | 'all' | 'none'; candidates: boolean; heatmap: boolean; truth: boolean; labels: boolean; focus: ErrorKind | null }
+export const defaultOverlays: Overlays = { boxes: true, regions: 'plan', candidates: false, heatmap: false, truth: true, labels: false, focus: null }
 
 type View = { scale: number; x: number; y: number }
 const MAX_SCALE = 12
+const truthKind: Record<string, string> = { correct: 'đúng', delete: 'thừa', duplicate: 'trùng', resize: 'lệch khung', relabel: 'sai lớp', resize_and_relabel: 'lệch và sai lớp' }
 
-export const boxTone: Record<string, string> = {
-  keep: 'var(--st-box-ok)', check_resize: 'var(--st-box-resize)', check_delete: 'var(--st-box-delete)',
-  delete_duplicate: 'var(--st-box-delete)', check_relabel: 'var(--st-box-relabel)',
+export const errorTone: Record<ErrorKind, string> = { delete: 'var(--err-delete)', resize: 'var(--err-resize)', relabel: 'var(--err-relabel)', missing: 'var(--signal)' }
+export const errorName: Record<ErrorKind, string> = { delete: 'Box thừa', resize: 'Lệch khung', relabel: 'Sai lớp', missing: 'Vật bị sót' }
+/** The most likely error of a pre-label (model probabilities; display only). */
+export function dominantError(box: BoxEstimate): Exclude<ErrorKind, 'missing'> {
+  const events = { delete: box.expected_events.delete ?? 0, resize: box.expected_events.resize ?? 0, relabel: box.expected_events.relabel ?? 0 }
+  return (Object.keys(events) as (keyof typeof events)[]).reduce((best, kind) => events[kind] > events[best] ? kind : best, 'delete')
 }
-export const boxToneLabel: Record<string, string> = {
-  keep: 'Có vẻ đúng', check_resize: 'Có thể lệch khung', check_delete: 'Có thể thừa', delete_duplicate: 'Box trùng', check_relabel: 'Có thể sai lớp',
-}
+/** Severity-weighted expected error of a box mapped to 0–1 for stroke strength (0.25 ≈ a box very likely wrong). */
+export const boxStrength = (box: BoxEstimate) => Math.min(1, Math.max(0, (box.expected_severity ?? 0) / 0.25))
 
 function Heatmap({ analysis }: { analysis: Analysis }) {
   const canvas = useRef<HTMLCanvasElement>(null)
@@ -168,9 +173,11 @@ export function ImageViewer({ analysis, imageUrl, overlays, planRegions, selecti
   }
 
   const unit = fit * view.scale || 1 // screen pixels per image pixel
+  const hoverBox = hovered?.kind === 'box' && !drag.current?.moved ? analysis.boxes.find(box => box.pred_id === hovered.id) : undefined
   const label = 12.5 / unit
   const planOrder = new Map(planRegions.map((key, index) => [key, index + 1]))
-  const regions = overlays.regions === 'none' ? [] : analysis.missing.regions.filter(r => overlays.regions === 'all' || planOrder.has(r.region_key) || (selection?.kind === 'region' && selection.id === r.region_key))
+  const regionMode = overlays.focus === 'missing' ? 'all' : overlays.focus ? 'none' : overlays.regions
+  const regions = regionMode === 'none' ? [] : analysis.missing.regions.filter(r => regionMode === 'all' || planOrder.has(r.region_key) || (selection?.kind === 'region' && selection.id === r.region_key))
   const is = (kind: NonNullable<Selection>['kind'], id: number, item?: Selection) => item?.kind === kind && item.id === id
   const truth = overlays.truth ? analysis.evaluation?.ground_truth_boxes ?? [] : []
   const transform = `translate(${offset.x + view.x}px, ${offset.y + view.y}px) scale(${unit})`
@@ -202,7 +209,7 @@ export function ImageViewer({ analysis, imageUrl, overlays, planRegions, selecti
               </g>}
             </g>
           })}
-          {overlays.candidates && analysis.missing.candidates.map(candidate => {
+          {(overlays.candidates || overlays.focus === 'missing') && analysis.missing.candidates.map(candidate => {
             const [x1, y1, x2, y2] = candidate.xyxy
             return <rect key={'c' + candidate.pred_id} x={x1} y={y1} width={x2 - x1} height={y2 - y1} vectorEffect="non-scaling-stroke"
               className={'st-shape st-candidate' + (is('candidate', candidate.pred_id, selection) ? ' is-active' : '')}
@@ -214,22 +221,40 @@ export function ImageViewer({ analysis, imageUrl, overlays, planRegions, selecti
               className={'st-shape st-truth' + (box.missed_by_prelabels ? ' is-missed' : '') + (is('truth', box.box_index, selection) ? ' is-active' : '')}
               onClick={() => choose({ kind: 'truth', id: box.box_index })} />
           })}
-          {overlays.boxes && analysis.boxes.map((box, index) => {
+          {overlays.boxes && [...analysis.boxes].sort((a, b) => (a.expected_severity ?? 0) - (b.expected_severity ?? 0)).map(box => {
             const [x1, y1, x2, y2] = box.xyxy
             const active = is('box', box.pred_id, selection), near = is('box', box.pred_id, hovered)
-            return <g key={'b' + box.pred_id} className={'st-shape st-box' + (box.suggested_action !== 'keep' ? ' is-flagged' : '') + (active ? ' is-active' : '') + (near ? ' is-hovered' : '')}
-              style={{ ['--tone' as string]: boxTone[box.suggested_action], ['--i' as string]: index }}
+            const kind = dominantError(box), strength = boxStrength(box)
+            const dimmed = overlays.focus !== null && (overlays.focus === 'missing' || overlays.focus !== kind)
+            return <g key={'b' + box.pred_id} className={'st-shape st-box' + (dimmed ? ' is-dimmed' : '') + (active ? ' is-active' : '') + (near ? ' is-hovered' : '')}
+              style={{ ['--tone' as string]: strength < 0.12 ? 'var(--err-ok)' : errorTone[kind], ['--strength' as string]: 0.3 + 0.7 * strength, ['--weight' as string]: 1 + 1.8 * strength }}
               onClick={() => choose({ kind: 'box', id: box.pred_id })}
               onPointerEnter={() => onHover?.({ kind: 'box', id: box.pred_id })} onPointerLeave={() => onHover?.(null)}>
               <rect x={x1} y={y1} width={x2 - x1} height={y2 - y1} vectorEffect="non-scaling-stroke" />
-              {(overlays.labels || active || near) && <text x={x1} y={y1 - 3 / unit} fontSize={label}>{box.class_name}{box.suggested_action !== 'keep' ? ` · ${boxToneLabel[box.suggested_action]}` : ''}</text>}
+              {(overlays.labels || active) && <text x={x1} y={y1 - 3 / unit} fontSize={label}>{box.class_name}</text>}
             </g>
           })}
         </svg>
       </div>}
       {!loaded && <div className="st-scan" aria-hidden="true" />}
     </div>
-    {toolbar && <div className="st-viewer-toolbar">{toolbar}</div>}
+    {toolbar}
+    {hoverBox && (() => {
+      const [x1, y1, x2] = hoverBox.xyxy
+      const left = offset.x + view.x + x2 * unit + 10, top = Math.max(8, offset.y + view.y + y1 * unit)
+      const flip = left + 220 > size.width
+      const truth = analysis.evaluation?.boxes.find(item => item.pred_id === hoverBox.pred_id)
+      return <div className="st-hover-card" style={{ left: flip ? offset.x + view.x + x1 * unit - 230 : left, top }}>
+        <b>{hoverBox.class_name}</b> <span style={{ color: '#a7a9af' }}>tin cậy {percent(hoverBox.confidence, 0)}</span>
+        <dl>
+          <dt>Box thừa</dt><dd>{percent(hoverBox.expected_events.delete, 0)}</dd>
+          <dt>Lệch khung</dt><dd>{percent(hoverBox.expected_events.resize, 0)}</dd>
+          <dt>Sai lớp</dt><dd>{percent(hoverBox.expected_events.relabel, 0)}</dd>
+          <dt>IoU dự đoán</dt><dd>{fixed(hoverBox.predicted_iou, 2)}</dd>
+          {truth && <><dt style={{ color: 'var(--truth)' }}>Nhãn chuẩn</dt><dd style={{ color: 'var(--truth)' }}>{truthKind[truth.true_kind] ?? truth.true_kind}</dd></>}
+        </dl>
+      </div>
+    })()}
     <div className="st-zoom" role="group" aria-label="Thu phóng">
       <button type="button" onClick={() => zoomAt(size.width / 2, size.height / 2, 1 / 1.4, true)} aria-label="Thu nhỏ" disabled={view.scale <= 1}><Minus size={16} /></button>
       <button type="button" className="st-zoom-value st-tabular" onClick={reset} title="Xem toàn ảnh (phím 0)">{Math.round(view.scale * 100)}%</button>

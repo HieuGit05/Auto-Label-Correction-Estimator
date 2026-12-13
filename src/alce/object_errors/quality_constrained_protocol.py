@@ -110,6 +110,20 @@ def predicted_values(
     return values, table.manual_weighted_sizes.sum(axis=1)
 
 
+def pareto_front(workload: np.ndarray, residual: np.ndarray, positions: np.ndarray) -> list[int]:
+    """Menu positions among `positions` that no other one dominates (no option with lower or
+    equal workload and strictly lower residual), by increasing workload. Only evaluated options
+    are returned: the menu is discrete and nothing between two points is claimed reachable."""
+    positions = np.asarray(positions, int)
+    order = positions[np.lexsort((residual[positions], workload[positions]))]
+    front, lowest = [], np.inf
+    for position in order:
+        if residual[position] < lowest - 1e-12:
+            front.append(int(position))
+            lowest = residual[position]
+    return front
+
+
 def decision_frame(
     pipeline, protocol: dict, calibrated: dict, prediction: dict, image_ids
 ) -> pd.DataFrame:
@@ -122,7 +136,19 @@ def decision_frame(
     values = evaluate_menu(table, prediction["kept_regions"], menu, pipeline.parameters)
     objects = table.manual_weighted_sizes.sum(axis=1)
     manual_positions = np.flatnonzero(menu["family"].to_numpy() == "manual")
+    assisted_positions = np.flatnonzero(menu["family"].to_numpy() != "manual")
     frame = pd.DataFrame(index=index)
+    # predicted options no other option of the same group beats on both workload and residual
+    frame["qc__frontier"] = [
+        {
+            name: [
+                (position, float(values.workload[position, i]), float(values.residual[position, i]))
+                for position in pareto_front(values.workload[:, i], values.residual[:, i], group)
+            ]
+            for name, group in (("assisted", assisted_positions), ("manual", manual_positions))
+        }
+        for i in range(len(index))
+    ]
     frame["qc__predicted_weighted_objects"] = objects
     # every predicted error entry left as it is (no review at all)
     frame["qc__predicted_unreviewed_weighted_errors"] = np.bincount(
@@ -142,8 +168,14 @@ def decision_frame(
         frame[prefix + "predicted_weighted_error_rate"] = np.where(
             objects > 0, residual / np.maximum(objects, 1e-12), 0.0
         )
+        frame[prefix + "manual_option"] = manual
         frame[prefix + "manual_predicted_workload"] = picked(values.workload, manual)
         frame[prefix + "manual_predicted_weighted_residual"] = picked(values.residual, manual)
+        # the best option that keeps the pre-labels, under the same multiplier (display only)
+        assisted = assisted_positions[np.argmin(objective[assisted_positions], axis=0)]
+        frame[prefix + "assisted_option"] = assisted
+        frame[prefix + "assisted_predicted_workload"] = picked(values.workload, assisted)
+        frame[prefix + "assisted_predicted_weighted_residual"] = picked(values.residual, assisted)
         entry = protocol["targets"][target]
         for name, key in (("fixed", "best_single_option"), ("manual_only", "best_manual_option")):
             position = entry.get(key)
@@ -243,9 +275,38 @@ def payload_block(protocol: dict, row: pd.Series, ranked_region_keys: list[int] 
     """The `quality_constrained` block of one image's API payload. `ranked_region_keys`: the
     image's kept regions by decreasing expected objects (the order `coverage` uses), so the
     regions an option checks are its first `regions` keys."""
+    menu = protocol_menu(protocol)
+    objects = float(row["qc__predicted_weighted_objects"])
+
+    def rate(residual: float) -> float:
+        return round(residual / objects, 6) if objects > 0 else 0.0
+
+    def point(position: int, workload: float, residual: float) -> dict:
+        option = menu.iloc[int(position)]
+        return {
+            "option": int(position),
+            "decision": str(option["decision"]),
+            "family": str(option["family"]),
+            "search_seconds": float(option["search"]),
+            "box_check_seconds": float(option["check"]),
+            "regions_checked": int(option["regions"]),
+            "seconds_per_region": float(option["region_seconds"]),
+            "predicted_workload": round(float(workload), 6),
+            "predicted_weighted_residual_errors": round(float(residual), 6),
+            "predicted_weighted_error_rate": rate(float(residual)),
+        }
+
     items = []
     for target in protocol["targets"]:
         prefix = f"qc__{target}__"
+        alternatives = {}
+        for name in ("assisted", "manual"):
+            if prefix + name + "_option" in row.index:
+                alternatives[name] = point(
+                    row[prefix + name + "_option"],
+                    row[prefix + name + "_predicted_workload"],
+                    row[prefix + name + "_predicted_weighted_residual"],
+                )
         workload = float(row[prefix + "predicted_workload"])
         manual = float(row[prefix + "manual_predicted_workload"])
         items.append(
@@ -284,8 +345,16 @@ def payload_block(protocol: dict, row: pd.Series, ranked_region_keys: list[int] 
                         ("weighted_residual_errors", "weighted_residual"),
                     )
                 },
+                "multiplier": multiplier_of(protocol, target),
+                "alternatives": alternatives,
             }
         )
+    frontier = None
+    if isinstance(row.get("qc__frontier"), dict):
+        frontier = {
+            name: [point(*entry) for entry in entries]
+            for name, entries in row["qc__frontier"].items()
+        }
     return {
         "protocol": protocol["version"],
         "policy": "per image argmin of workload + mu x weighted residual errors; mu locked on "
@@ -297,6 +366,7 @@ def payload_block(protocol: dict, row: pd.Series, ranked_region_keys: list[int] 
             row.get("qc__predicted_unreviewed_weighted_errors")
         ),
         "targets": items,
+        "frontier": frontier,
         "note": "The quality target holds for a dataset on average, not for each image. The "
         "manual option is the best manual option at the same price of a residual error; it "
         "does not reach the same quality, so no per-image saving is stated.",

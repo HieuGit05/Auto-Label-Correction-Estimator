@@ -5,10 +5,13 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+import pandas as pd
 import pytest
 
 from alce.service.v5_research import (
+    decision_calibration,
     detector_training_metrics,
+    effort_density,
     quality_constrained_section,
     research_evidence,
 )
@@ -136,3 +139,37 @@ def test_quality_constrained_section_maps_methods_and_validation() -> None:
         quality_constrained_section(final, None)["targets"]["0.05"]["estimator_val_proposed"]
         is None
     )
+
+
+def test_decision_calibration_pools_rates_per_group() -> None:
+    images = 20
+    frame = pd.DataFrame(
+        {
+            "realized_weighted_objects": [10.0] * images,
+            "qc__predicted_weighted_objects": [10.0] * images,
+            "qc__0.05__predicted_weighted_error_rate": [i / 100 for i in range(images)],
+            "qc__0.05__predicted_weighted_residual": [i / 10 for i in range(images)],
+            "qc__0.05__realized_weighted_residual": [i / 5 for i in range(images)],
+            "qc__0.05__predicted_workload": [100.0] * images,
+            "qc__0.05__realized_workload": [110.0] * images,
+        }
+    )
+    section = decision_calibration(frame, targets=("0.05",))
+    groups = section["targets"]["0.05"]["groups"]
+    assert len(groups) == 10 and sum(g["images"] for g in groups) == images
+    first = groups[0]  # images 0 and 1
+    assert first["predicted_weighted_error_rate"] == pytest.approx(0.1 / 20)
+    assert first["realized_weighted_error_rate"] == pytest.approx(0.2 / 20)
+    assert first["realized_mean_workload"] == pytest.approx(110.0)
+    assert decision_calibration(None) is None
+
+
+def test_effort_density_counts_every_finite_image() -> None:
+    frame = pd.DataFrame(
+        {
+            "observed_effort_score": [0.1, 0.5, float("nan")],
+            "predicted_effort_score": [0.2, 1.4, 0.3],
+        }
+    )
+    density = effort_density(frame, bins=4)
+    assert sum(map(sum, density["counts"])) == 2

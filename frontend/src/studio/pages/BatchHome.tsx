@@ -4,7 +4,7 @@ import { useEffect, useMemo, useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
 import { api } from '../api'
 import { useStudio } from '../context'
-import { duration, percent } from '../format'
+import { percent, seconds } from '../format'
 import type { BatchView } from '../types'
 import { Dropzone, ImageTile, Problem, Skeleton } from '../ui'
 
@@ -31,11 +31,12 @@ export default function BatchHome() {
   const busy = upload.isPending || sample.isPending
   const error = upload.error ?? sample.error
 
-  return <>
-    <div className="st-page-head"><div><h1>Kế hoạch gán nhãn cho lô ảnh</h1></div></div>
+  return <div className="st-page">
+    <h1 className="st-title" style={{ marginBottom: 6 }}>Lập kế hoạch gán nhãn cho một lô ảnh</h1>
+    <p className="st-muted" style={{ marginBottom: 24, maxWidth: 640 }}>ALCE ước tính lỗi của nhãn AI trên từng ảnh, rồi chọn cách xử lý rẻ nhất để cả lô đạt mục tiêu lỗi.</p>
 
-    <div className="st-grid st-two">
-      <div className="st-stack">
+    <div className="st-split">
+      <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
         {files.length === 0
           ? <Dropzone multiple disabled={busy} onFiles={picked => setFiles(picked.slice(0, DEMO_BATCH_LIMIT))} title="Thả ảnh vào đây" hint={`Tối đa ${DEMO_BATCH_LIMIT} ảnh JPG/PNG trong bản demo`} />
           : <div className="st-panel" style={{ padding: 20 }}>
@@ -58,8 +59,8 @@ export default function BatchHome() {
         {error && <Problem title="Không lập được kế hoạch" message={error.message} />}
       </div>
 
-      <section aria-labelledby="recent">
-        <h2 id="recent" className="st-dim" style={{ fontSize: 13, fontWeight: 650, letterSpacing: '.06em', textTransform: 'uppercase', marginBottom: 6 }}>Lô gần đây</h2>
+      <section aria-labelledby="recent" className="st-panel" style={{ padding: '18px 20px' }}>
+        <h2 id="recent" className="st-heading" style={{ marginBottom: 8 }}>Lô gần đây</h2>
         {batches.isPending ? <Skeleton height={180} /> : batches.error ? <Problem title="Không tải được danh sách lô" message={batches.error.message} retry={() => void batches.refetch()} />
           : batches.data.items.length === 0 ? <p className="st-muted" style={{ paddingTop: 12 }}>Chưa có lô nào.</p>
           : <nav className="st-list">{[...batches.data.items].sort((a, b) => b.created_at - a.created_at).map(batch => <Link key={batch.batch_id} to={`/batch/${batch.batch_id}`}>
@@ -70,18 +71,18 @@ export default function BatchHome() {
     </div>
 
     <section className="st-section" aria-labelledby="cases">
-      <h2 id="cases">Ảnh tiêu biểu theo quyết định</h2>
+      <h2 id="cases" className="st-heading" style={{ marginBottom: 14 }}>Ảnh tiêu biểu theo quyết định</h2>
       {cases.isPending ? <Skeleton height={220} /> : cases.error ? <Problem title="Không tải được ảnh tiêu biểu" message={cases.error.message} /> : <>
-        <div className="st-image-grid">{cases.data.representative.map((item, index) => <ImageTile key={item.image_id} imageId={item.image_id} imageUrl={api.imageUrl(item.image_id)}
-          decision={item.decision} to={`/image/${item.image_id}`} delay={index}
-          primary={<><span className="st-muted">{item.rule.includes('0.9') ? 'Ca nặng (phân vị 90)' : 'Ca điển hình (trung vị)'}</span><b>{duration(item.predicted_workload)}</b></>} />)}</div>
+        <div className="st-gallery">{cases.data.representative.map(item => <ImageTile key={item.image_id} imageId={item.image_id} imageUrl={api.imageUrl(item.image_id)}
+          decision={item.decision} to={`/image/${item.image_id}`}
+          primary={<><span className="st-muted">{item.rule.includes('0.9') ? 'Ca nặng (phân vị 90)' : 'Ca điển hình (trung vị)'}</span><b>{seconds(item.predicted_workload)}</b></>} />)}</div>
         {cases.data.mispredicted && cases.data.mispredicted.length > 0 && <details className="st-details" style={{ marginTop: 24 }}>
-          <summary><ChevronRight size={17} /> Ca ALCE đoán sai <span className="st-pill">dùng nhãn thật, chỉ để đánh giá</span></summary>
-          <div className="st-image-grid">{cases.data.mispredicted.map((item, index) => <ImageTile key={item.image_id} imageId={item.image_id} imageUrl={api.imageUrl(item.image_id)}
-            decision={item.decision} to={`/image/${item.image_id}?evaluation=1`} delay={index}
+          <summary><ChevronRight size={17} /> Ca ALCE đoán sai <span className="st-pill truth">theo nhãn chuẩn, chỉ để đánh giá</span></summary>
+          <div className="st-gallery">{cases.data.mispredicted.map(item => <ImageTile key={item.image_id} imageId={item.image_id} imageUrl={api.imageUrl(item.image_id)}
+            decision={item.decision} to={`/image/${item.image_id}?evaluation=1`}
             primary={<><span className="st-muted">Dự đoán {percent(item.predicted_weighted_error_rate)}</span><b>Thực tế {percent(item.realized_weighted_error_rate)}</b></>} />)}</div>
         </details>}
       </>}
     </section>
-  </>
+  </div>
 }
