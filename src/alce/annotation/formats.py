@@ -19,8 +19,9 @@ from alce.data.schema import (
     ROUTES,
     bdd_class_name,
 )
-from alce.routing.binary import AI_ASSISTED
 
+# Route name of the retired V3 binary policy; still accepted in task names and sidecars.
+AI_ASSISTED = "AI_ASSISTED"
 TASK_ROUTES = (*ROUTES, AI_ASSISTED)
 
 BUSINESS_STATUS = {

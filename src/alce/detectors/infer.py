@@ -117,6 +117,13 @@ class PredictionSettings:
         )
 
 
+def yolo_device_of(device: str) -> str:
+    """Torch-style device ("cpu", "cuda", "cuda:1") -> Ultralytics device ("cpu", "0", "1")."""
+    if not device.startswith("cuda"):
+        return device
+    return device.split(":", 1)[1] if ":" in device else "0"
+
+
 class YoloDetector:
     """Fine-tuned YOLO26s -> prediction rows, with the stored settings of `predict-detector`.
     `run_detector` and the serving API both call it, so served pre-labels match stored ones."""

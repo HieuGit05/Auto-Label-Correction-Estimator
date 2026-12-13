@@ -1,6 +1,0 @@
-# Density proxy from estimated object count (prelabels + ADD - DELETE).
-# V3 uses the training scale stored in binary_v3.json; the box limit is historical.
-difficulty:
-  saturation_box_count: 30
-  medium_threshold: 0.33
-  hard_threshold: 0.67

@@ -12,9 +12,6 @@ EXPECTED_CONFIGURATIONS = {
     "dinov3",
     "matching",
     "cost_profiles",
-    "estimator",
-    "routing",
-    "jev",
     "cvat",
 }
 

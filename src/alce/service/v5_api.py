@@ -318,10 +318,9 @@ class V5Service:
     @classmethod
     def from_artifacts(cls, device: str = "cpu", cvat_writes: bool = False) -> V5Service:
         from alce.configuration import resolve_path
-        from alce.detectors.infer import PredictionSettings, YoloDetector
+        from alce.detectors.infer import PredictionSettings, YoloDetector, yolo_device_of
         from alce.object_errors.inference_engine import LockedPipeline, read_serving_manifest
         from alce.object_errors.serving_artifacts import verify_serving_manifest
-        from alce.service.inference import yolo_device_of
 
         manifest = read_serving_manifest()
         verified = verify_serving_manifest(manifest)

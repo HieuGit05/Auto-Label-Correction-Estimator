@@ -266,9 +266,8 @@ def compare_with_p5(pipeline, predictions, sizes, image_ids, p5: dict, tolerance
 
 def detector_rerun(images: pd.DataFrame, device: str) -> tuple[pd.DataFrame, list[float]]:
     """YOLO26s re-run one image per call (the serving path) with the stored predict settings."""
-    from alce.detectors.infer import PredictionSettings, YoloDetector
+    from alce.detectors.infer import PredictionSettings, YoloDetector, yolo_device_of
     from alce.object_errors.commands import local_image_path
-    from alce.service.inference import yolo_device_of
 
     weights = resolve_path("models") / "detector" / "yolo26s_bdd" / "weights" / "best.pt"
     settings = PredictionSettings.from_configuration()
